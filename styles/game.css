@@ -185,10 +185,74 @@
   align-items: center;
   justify-content: center;
   background: #0a0d14;
-  border: 1px solid var(--line-strong);
+  border: 2px solid var(--line-strong);
   border-radius: 12px;
   box-shadow: 0 20px 55px rgba(0, 0, 0, 0.58);
   overflow: hidden;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+#canvas-shell.ghost-active {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.28), inset 0 0 42px rgba(0, 212, 255, 0.22), 0 20px 55px rgba(0, 0, 0, 0.62);
+}
+#canvas-shell.ghost-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 48px rgba(0, 212, 255, 0.26);
+  z-index: 15;
+  animation: ghostAuraPulse 2.2s ease-in-out infinite alternate;
+}
+@keyframes ghostAuraPulse {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+#canvas-shell.eliminated-active {
+  border-color: rgba(255, 59, 107, 0.45);
+}
+
+.ghost-hud-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 10px;
+  border-radius: 999px;
+  background: rgba(7, 22, 34, 0.9);
+  border: 1.5px solid var(--cyan);
+  box-shadow: 0 8px 24px rgba(0, 212, 255, 0.28);
+  font-size: 11.5px;
+  color: #e0f7ff;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: mutatorPop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.ghost-hud-bar strong { color: var(--cyan); letter-spacing: 0.3px; }
+.ghost-hud-bar kbd {
+  background: rgba(0, 212, 255, 0.2);
+  border: 1px solid rgba(0, 212, 255, 0.45);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 800;
+}
+.ghb-cd {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--cyan);
+  color: #04131c;
+}
+.ghb-cd.charging {
+  background: rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
 }
 canvas#game { display: block; transition: filter 0.35s ease, transform 0.35s ease; }
 

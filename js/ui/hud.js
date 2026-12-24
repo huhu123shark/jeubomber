@@ -23,11 +23,15 @@ const HUD = (() => {
   const btnTouchAction = document.getElementById('btn-touch-action');
   const elTouchAIcon = document.getElementById('touch-a-icon');
   const elTouchASub = document.getElementById('touch-a-sub');
+  const elCanvasShell = document.getElementById('canvas-shell');
+  const elGhostBar = document.getElementById('ghostHudBar');
+  const elGhostCd = document.getElementById('ghostHudCd');
 
   let lastHudUpdate = 0;
   let lastKillFeedSig = '';
   let lastMutatorKey = '';
   let lastCdText = '';
+  let lastLocalState = 'alive'; // alive | ghost | dead
 
   function updateHUD(nowMs) {
     if (engine.bannerTimer > 0) {
@@ -148,6 +152,43 @@ const HUD = (() => {
         mobHtml += `<span class="mhud-pill curse">💀 ${CURSE_DEFS[lp.curse].icon} ${Math.ceil(lp.curseTimer)}s</span>`;
       }
       elMobStats.innerHTML = mobHtml;
+
+      // Transition claire Vivant ↔ Fantôme Vengeur ↔ Éliminé (marche aussi pour les invités en multi !)
+      const curState = engine.phase === 'playing'
+        ? (lp.alive ? 'alive' : (lp.revenge ? 'ghost' : 'dead'))
+        : 'alive';
+
+      if (curState !== lastLocalState) {
+        if (curState === 'ghost' && lastLocalState === 'alive') {
+          try { sfx.playGhostEnter(); } catch (e) {}
+          if (engine.networkMode) {
+            engine.showBanner('TU ES FANTÔME !', 'Plane librement · Espace = Frappe (1 kill = retour)', 2.4);
+          }
+        } else if (curState === 'alive' && lastLocalState === 'ghost') {
+          try { sfx.playShield(); } catch (e) {}
+        } else if (curState === 'dead' && lastLocalState !== 'dead') {
+          engine.showBanner('ÉLIMINÉ', 'Fin de la manche en cours…', 1.7);
+        }
+        lastLocalState = curState;
+      }
+
+      if (elCanvasShell) {
+        elCanvasShell.classList.toggle('ghost-active', curState === 'ghost');
+        elCanvasShell.classList.toggle('eliminated-active', curState === 'dead');
+      }
+      if (elGhostBar) {
+        elGhostBar.classList.toggle('hidden', curState !== 'ghost');
+        if (curState === 'ghost' && elGhostCd) {
+          const cd = lp.revengeCooldown || 0;
+          if (cd > 0.05) {
+            elGhostCd.textContent = `${cd.toFixed(1)}s`;
+            elGhostCd.classList.add('charging');
+          } else {
+            elGhostCd.textContent = 'PRÊT';
+            elGhostCd.classList.remove('charging');
+          }
+        }
+      }
 
       // Bouton tactile principal : Bombe ou Frappe Fantôme !
       if (btnTouchAction && elTouchAIcon && elTouchASub) {

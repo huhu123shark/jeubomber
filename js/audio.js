@@ -155,6 +155,11 @@ class SoundEngine {
     this.tone(520 * pitch, 0.08, 'triangle', 0.065, 780 * pitch);
   }
 
+  playGhostEnter() {
+    this.tone(320, 0.18, 'sine', 0.08, 640);
+    setTimeout(() => this.tone(480, 0.26, 'sine', 0.06, 920), 90);
+  }
+
   playRemoteSfx(name, arg) {
     switch (name) {
       case 'place':    this.playPlace(true); break;

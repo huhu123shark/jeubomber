@@ -98,24 +98,28 @@ const Renderer = (() => {
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, viewCols * T, viewRows * T);
 
-    const enteredIntro = (
-      (engine.phase === 'intro' || engine.phase === 'countdown') &&
-      (lastTrackedPhase !== engine.phase || lastTrackedRound !== engine.roundNumber)
+    // Déclenche le zoom de repérage AU MOMENT où la partie démarre vraiment (après la roulette !)
+    const startedPlaying = (
+      engine.phase === 'playing' &&
+      (lastTrackedPhase === 'intro' || lastTrackedPhase === 'countdown' || lastTrackedRound !== engine.roundNumber)
     );
-    if (enteredIntro) introZoomStartMs = nowMs;
+    if (startedPlaying) introZoomStartMs = nowMs;
+    if (engine.phase === 'menu' || engine.phase === 'intro' || engine.phase === 'countdown') {
+      introZoomStartMs = -1;
+    }
     lastTrackedPhase = engine.phase;
     lastTrackedRound = engine.roundNumber;
 
     let introZoom = 1;
     let showSpawnRing = false;
-    if (introZoomStartMs >= 0 && engine.phase !== 'menu') {
+    if (introZoomStartMs >= 0 && engine.phase === 'playing') {
       const elapsed = (nowMs - introZoomStartMs) * 0.001;
-      if (elapsed < 1.55) {
+      if (elapsed < 1.85) {
         showSpawnRing = true;
-        if (elapsed <= 0.55) introZoom = 1.9;
+        if (elapsed <= 0.55) introZoom = 2.25;
         else {
-          const p = (elapsed - 0.55) / 1.0;
-          introZoom = 1.9 + (1 - 1.9) * (1 - Math.pow(1 - p, 3));
+          const p = (elapsed - 0.55) / 1.3;
+          introZoom = 2.25 + (1 - 2.25) * (1 - Math.pow(1 - p, 3));
         }
       } else {
         introZoomStartMs = -1;
@@ -203,15 +207,32 @@ const Renderer = (() => {
     const ghosts = engine.players.filter((p) => !p.alive && p.revenge);
     for (const g of ghosts) drawGhost(g, T, tSec);
 
-    // 10. Anneau de repère au spawn (court et clair)
+    // 10. Anneau + badge "TOI" ultra net au début de la partie
     if (showSpawnRing) {
       const lp = engine.players.find((p) => p.id === engine.localPlayerId && p.alive);
       if (lp) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
-        ctx.lineWidth = 2.5;
+        const pulse = 0.65 + 0.16 * Math.sin(tSec * 12);
+        ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)';
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(lp.x * T, lp.y * T, T * (0.64 + 0.14 * Math.sin(tSec * 12)), 0, Math.PI * 2);
+        ctx.arc(lp.x * T, lp.y * T, T * pulse, 0, Math.PI * 2);
         ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 107, 43, 0.65)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(lp.x * T, lp.y * T, T * (pulse + 0.25), 0, Math.PI * 2);
+        ctx.stroke();
+
+        const labelY = (lp.y - 0.95) * T;
+        ctx.font = `900 ${Math.max(10, Math.floor(T * 0.36))}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = 'rgba(12, 14, 20, 0.9)';
+        ctx.strokeText('TOI', lp.x * T, labelY);
+        ctx.fillStyle = '#ffb800';
+        ctx.fillText('TOI', lp.x * T, labelY);
       }
     }
 
@@ -605,6 +626,33 @@ const Renderer = (() => {
     ctx.arc(cx - r * 0.35, floatY - r * 0.15, Math.max(1.5, r * 0.16), 0, Math.PI * 2);
     ctx.arc(cx + r * 0.35, floatY - r * 0.15, Math.max(1.5, r * 0.16), 0, Math.PI * 2);
     ctx.fill();
+
+    // Flèche directionnelle vers la cible vivante la plus proche (pour toi uniquement)
+    if (isLocal) {
+      let nearest = null;
+      let bestD = Infinity;
+      for (const pl of engine.players) {
+        if (!pl.alive) continue;
+        const d = Math.hypot(pl.x - g.x, pl.y - g.y);
+        if (d < bestD) { bestD = d; nearest = pl; }
+      }
+      if (nearest && bestD > 2.2) {
+        const ang = Math.atan2(nearest.y - g.y, nearest.x - g.x);
+        const ax = cx + Math.cos(ang) * T * 0.62;
+        const ay = floatY + Math.sin(ang) * T * 0.62;
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#00d4ff';
+        ctx.beginPath();
+        ctx.moveTo(T * 0.14, 0);
+        ctx.lineTo(-T * 0.08, -T * 0.09);
+        ctx.lineTo(-T * 0.08, T * 0.09);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
 
     ctx.restore();
   }

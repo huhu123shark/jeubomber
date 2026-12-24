@@ -153,26 +153,50 @@ const MapGen = (() => {
     }
 
     const safeSet = new Set();
+    const hardSafeSet = new Set();
     for (const sp of spawns) {
       safeSet.add(`${sp.x},${sp.y}`);
+      hardSafeSet.add(`${sp.x},${sp.y}`);
       for (const d of DIRS) {
         const ax = sp.x + d.dx;
         const ay = sp.y + d.dy;
         if (ax > 0 && ax < cols - 1 && ay > 0 && ay < rows - 1 && grid[ay][ax] === TILE_EMPTY) {
           safeSet.add(`${ax},${ay}`);
+          hardSafeSet.add(`${ax},${ay}`);
+          // Empêcher les murs indestructibles juste derrière la case de sortie du spawn
+          const bx = ax + d.dx;
+          const by = ay + d.dy;
+          if (bx > 0 && bx < cols - 1 && by > 0 && by < rows - 1) hardSafeSet.add(`${bx},${by}`);
+        }
+      }
+      // Diagonales immédiates protégées contre les murs indestructibles (angle L garanti pour esquiver)
+      for (const dx of [-1, 1]) {
+        for (const dy of [-1, 1]) {
+          const cx = sp.x + dx;
+          const cy = sp.y + dy;
+          if (cx > 0 && cx < cols - 1 && cy > 0 && cy < rows - 1) hardSafeSet.add(`${cx},${cy}`);
         }
       }
     }
 
     if (mapType === 'random') {
-      const hardProb = 0.14 + rng() * 0.12;
+      const hardProb = 0.14 + rng() * 0.10;
       for (let y = 1; y < rows - 1; y++) {
         for (let x = 1; x < cols - 1; x++) {
-          if (grid[y][x] !== TILE_EMPTY || safeSet.has(`${x},${y}`)) continue;
+          if (grid[y][x] !== TILE_EMPTY || hardSafeSet.has(`${x},${y}`)) continue;
           if (rng() < hardProb) grid[y][x] = TILE_HARD;
         }
       }
     }
+
+    // Garantir que chaque spawn dispose d'un espace d'esquive d'au moins 3 cases non-HARD
+    ensureSpawnEscapePocket(grid, spawns, cols, rows);
+
+    // Garantir par BFS que 100% des spawns sont connectés entre eux (aucun joueur enfermé)
+    ensureSpawnsConnected(grid, spawns, cols, rows);
+
+    // Supprimer les poches isolées de cases vides entourées de murs indestructibles
+    pruneIsolatedPockets(grid, spawns, cols, rows);
 
     // Densité légèrement variée à chaque manche pour éviter la répétition
     const baseDensity = mapType === 'open' ? 0.56 : (mapType === 'ice' ? 0.60 : 0.68);
@@ -204,6 +228,112 @@ const MapGen = (() => {
       mapType,
       suddenDeathQueue: buildSuddenDeathSpiral(cols, rows, rng)
     };
+  }
+
+  function inBoundsInner(x, y, cols, rows) {
+    return x > 0 && y > 0 && x < cols - 1 && y < rows - 1;
+  }
+
+  function countReachableNonHard(grid, sx, sy, cols, rows, limit = 8) {
+    const visited = new Set([`${sx},${sy}`]);
+    const q = [{ x: sx, y: sy }];
+    while (q.length > 0 && visited.size < limit) {
+      const cur = q.shift();
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        const k = `${nx},${ny}`;
+        if (!inBoundsInner(nx, ny, cols, rows) || visited.has(k) || grid[ny][nx] === TILE_HARD) continue;
+        visited.add(k);
+        q.push({ x: nx, y: ny });
+      }
+    }
+    return visited.size;
+  }
+
+  function ensureSpawnEscapePocket(grid, spawns, cols, rows) {
+    for (const sp of spawns) {
+      grid[sp.y][sp.x] = TILE_EMPTY;
+      // Garantir au moins 2 sorties immédiates et un coin libre (au moins 4 cases accessibles)
+      let openAdj = DIRS.filter((d) => inBoundsInner(sp.x + d.dx, sp.y + d.dy, cols, rows) && grid[sp.y + d.dy][sp.x + d.dx] !== TILE_HARD);
+      for (const d of DIRS) {
+        if (openAdj.length >= 2) break;
+        const nx = sp.x + d.dx;
+        const ny = sp.y + d.dy;
+        if (inBoundsInner(nx, ny, cols, rows) && grid[ny][nx] === TILE_HARD) {
+          grid[ny][nx] = TILE_EMPTY;
+          openAdj.push(d);
+        }
+      }
+      if (countReachableNonHard(grid, sp.x, sp.y, cols, rows, 5) < 4) {
+        for (const d of DIRS) {
+          const bx = sp.x + d.dx * 2;
+          const by = sp.y + d.dy * 2;
+          const ax = sp.x + d.dx;
+          const ay = sp.y + d.dy;
+          if (inBoundsInner(ax, ay, cols, rows)) grid[ay][ax] = TILE_EMPTY;
+          if (inBoundsInner(bx, by, cols, rows)) grid[by][bx] = TILE_EMPTY;
+        }
+      }
+    }
+  }
+
+  function floodNonHard(grid, sx, sy, cols, rows) {
+    const visited = new Set([`${sx},${sy}`]);
+    const q = [{ x: sx, y: sy }];
+    while (q.length > 0) {
+      const cur = q.shift();
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        const k = `${nx},${ny}`;
+        if (!inBoundsInner(nx, ny, cols, rows) || visited.has(k) || grid[ny][nx] === TILE_HARD) continue;
+        visited.add(k);
+        q.push({ x: nx, y: ny });
+      }
+    }
+    return visited;
+  }
+
+  function carvePathTo(grid, from, to, cols, rows) {
+    let x = from.x;
+    let y = from.y;
+    const stepX = to.x >= x ? 1 : -1;
+    const stepY = to.y >= y ? 1 : -1;
+    while (x !== to.x) {
+      x += stepX;
+      if (inBoundsInner(x, y, cols, rows) && grid[y][x] === TILE_HARD) grid[y][x] = TILE_EMPTY;
+    }
+    while (y !== to.y) {
+      y += stepY;
+      if (inBoundsInner(x, y, cols, rows) && grid[y][x] === TILE_HARD) grid[y][x] = TILE_EMPTY;
+    }
+  }
+
+  function ensureSpawnsConnected(grid, spawns, cols, rows) {
+    if (!spawns || spawns.length < 2) return;
+    const root = spawns[0];
+    let reachable = floodNonHard(grid, root.x, root.y, cols, rows);
+    for (let i = 1; i < spawns.length; i++) {
+      const sp = spawns[i];
+      if (!reachable.has(`${sp.x},${sp.y}`)) {
+        carvePathTo(grid, sp, root, cols, rows);
+        reachable = floodNonHard(grid, root.x, root.y, cols, rows);
+      }
+    }
+  }
+
+  function pruneIsolatedPockets(grid, spawns, cols, rows) {
+    if (!spawns || spawns.length === 0) return;
+    const reachable = floodNonHard(grid, spawns[0].x, spawns[0].y, cols, rows);
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < cols - 1; x++) {
+        if (grid[y][x] !== TILE_HARD && !reachable.has(`${x},${y}`)) {
+          // Remplit en mur dur toute poche inaccessible pour éviter les bonus/zones mortes
+          grid[y][x] = TILE_HARD;
+        }
+      }
+    }
   }
 
   return { getMapSize, getSpawnPoints, generateArena };
