@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Bomberman — Bataille</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f141e'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-size='36'%3E%F0%9F%92%A5%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- Barre HUD supérieure -->
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-badge">💣</span>
+      <span class="title-full">BOMBERMAN BATAILLE</span>
+    </div>
+    <div id="timer-box">02:00</div>
+    <div class="top-actions">
+      <button id="btn-zoom" class="btn-sm" title="Vue complète ou caméra suivie">Vue: Complète</button>
+      <button id="btn-touch-toggle" class="btn-sm" title="Afficher/masquer les commandes tactiles">Tactile</button>
+      <button id="btn-sound" class="btn-sm active">Son: ON</button>
+      <button id="btn-guide" class="btn-sm">Bonus</button>
+      <button id="btn-menu" class="btn-sm">Menu</button>
+    </div>
+  </header>
+
+  <!-- Bandeau compact mobile -->
+  <div id="mobile-hud">
+    <div class="mhud-stats" id="mhud-stats"></div>
+    <div class="mhud-stats" id="mhud-scores"></div>
+  </div>
+
+  <!-- Espace principal -->
+  <main id="workspace">
+    <!-- Barre latérale gauche (PC) -->
+    <aside class="sidebar">
+      <div class="card">
+        <div class="card-title">Joueurs &amp; Trophées</div>
+        <div id="scoreboard-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Commandes Clavier</div>
+        <div class="key-row"><span>Déplacement</span><span><span class="kbd">Flèches</span> / <span class="kbd">ZQSD</span></span></div>
+        <div class="key-row"><span>Poser une bombe</span><span><span class="kbd">Espace</span> / <span class="kbd">J</span></span></div>
+      </div>
+    </aside>
+
+    <!-- Zone centrale Canvas -->
+    <section id="stage-wrap">
+      <div id="canvas-shell">
+        <canvas id="game"></canvas>
+        <div id="banner">
+          <div id="banner-main">READY</div>
+          <div id="banner-sub"></div>
+        </div>
+        <div id="countdownOverlay" class="countdown-overlay hidden">
+          <div class="countdown-num" id="countdownNum">3</div>
+          <div class="countdown-sub" id="countdownSub">Préparez-vous !</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Barre latérale droite (PC) -->
+    <aside class="sidebar right">
+      <div class="card">
+        <div class="card-title">Équipement Actuel</div>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="stat-lbl">Bombes</div><div class="stat-val" id="st-bombs">1</div></div>
+          <div class="stat-box"><div class="stat-lbl">Portée</div><div class="stat-val" id="st-range">1</div></div>
+        </div>
+        <div style="font-size:11px; color:var(--muted); line-height:1.45;">
+          Casse les blocs pour trouver <strong>Bombe +</strong> et <strong>Portée +</strong>.
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Mode Actuel</div>
+        <div id="mode-info-text" style="font-size:11px; color:var(--muted); line-height:1.45;">
+          Mode <strong>Solo vs Bots</strong> actif.
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Commandes tactiles -->
+  <footer id="touch-dock">
+    <div id="pad-zone">
+      <div id="joystick-base">
+        <div id="pad-knob"></div>
+      </div>
+    </div>
+    <div id="action-diamond">
+      <button class="pad-btn btn-a big" data-btn="A"><span class="btn-letter">💣</span><span class="btn-sub">BOMBE</span></button>
+    </div>
+  </footer>
+</div>
+
+<!-- Modale Configuration Solo -->
+<div id="setup-modal" class="overlay">
+  <div class="modal">
+    <h1>Bomberman — Bataille</h1>
+    <p class="modal-sub">Pose des bombes, casse les blocs pour trouver Bombes + et Portée +, et reste le dernier survivant. La carte s’agrandit selon le nombre de joueurs.</p>
+    <div class="form-grid">
+      <div class="field">
+        <label for="opt-players">Joueurs (Solo vs Bots)</label>
+        <input type="number" id="opt-players" value="4" min="2" max="32" step="1">
+      </div>
+      <div class="field">
+        <label for="opt-sets">Manches (Trophées)</label>
+        <select id="opt-sets">
+          <option value="1">1 Trophée</option>
+          <option value="2">2 Trophées</option>
+          <option value="3" selected>3 Trophées</option>
+          <option value="5">5 Trophées</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-time">Temps par manche</label>
+        <select id="opt-time">
+          <option value="90">01:30</option>
+          <option value="120" selected>02:00</option>
+          <option value="180">03:00</option>
+          <option value="300">05:00</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-ai">Niveau Bots (Solo)</label>
+        <select id="opt-ai">
+          <option value="easy">Facile</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Difficile</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-random-pos">Positions de départ</label>
+        <select id="opt-random-pos">
+          <option value="0" selected>Fixes</option>
+          <option value="1">Aléatoires</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-map">Carte</label>
+        <select id="opt-map">
+          <option value="classic" selected>Classique (Piliers)</option>
+          <option value="random">Blocs aléatoires</option>
+          <option value="open">Arène ouverte</option>
+          <option value="cross">Forteresse centrale</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-chain">Explosions en chaîne</label>
+        <select id="opt-chain">
+          <option value="all" selected>Toutes les bombes</option>
+          <option value="enemies">Ennemies seulement</option>
+          <option value="off">Désactivées</option>
+        </select>
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:0;">
+      <button id="btn-start-match" class="btn-primary" style="flex:1;">▶ Solo vs Bots</button>
+      <button id="btn-open-lobby" class="btn-multi" style="flex:1;">⚔️ Multijoueur en ligne</button>
+    </div>
+    <div class="btn-row">
+      <button id="btn-open-guide-from-menu" class="btn-sm" style="flex:1; padding:9px;">Voir les bonus</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modale Lobby Multijoueur -->
+<div id="lobby-modal" class="overlay hidden">
+  <div class="modal">
+    <h2>⚔️ Salle Multijoueur</h2>
+    <p class="modal-sub">Le salon compte simplement les joueurs connectés : pas de nombre prédéfini, la carte s’agrandit automatiquement au lancement.</p>
+
+    <div class="lobby-field">
+      <label for="lobbyName">Ton pseudo</label>
+      <input type="text" id="lobbyName" maxlength="14" placeholder="Ton pseudo" autocomplete="off">
+    </div>
+
+    <div id="lobbyConfigFields" class="form-grid compact">
+      <div class="field">
+        <label for="lobby-sets">Trophées</label>
+        <select id="lobby-sets">
+          <option value="1">1 Trophée</option>
+          <option value="2">2 Trophées</option>
+          <option value="3" selected>3 Trophées</option>
+          <option value="5">5 Trophées</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lobby-time">Temps / manche</label>
+        <select id="lobby-time">
+          <option value="90">01:30</option>
+          <option value="120" selected>02:00</option>
+          <option value="180">03:00</option>
+          <option value="300">05:00</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lobby-random-pos">Positions</label>
+        <select id="lobby-random-pos">
+          <option value="0" selected>Fixes</option>
+          <option value="1">Aléatoires</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lobby-map">Carte</label>
+        <select id="lobby-map">
+          <option value="classic" selected>Classique</option>
+          <option value="random">Aléatoire</option>
+          <option value="open">Ouverte</option>
+          <option value="cross">Forteresse</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lobby-chain">Chaînes</label>
+        <select id="lobby-chain">
+          <option value="all" selected>Toutes</option>
+          <option value="enemies">Ennemies</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+    </div>
+
+    <button id="lobbyCreate" class="btn-primary">Créer une salle</button>
+
+    <div id="lobbyRoom" class="lobby-room hidden">
+      <div class="lobby-code-label">Code de la salle à partager :</div>
+      <div class="lobby-code-row">
+        <span class="lobby-code" id="lobbyRoomCode">------</span>
+        <button id="lobbyCopyCode" class="btn-sm" type="button">📋 Copier</button>
+      </div>
+    </div>
+
+    <div id="lobbyPlayers" class="lobby-players hidden"></div>
+    <button id="lobbyStartNow" class="btn-primary hidden" style="margin-top:8px;">▶ Lancer la partie</button>
+
+    <div class="lobby-divider"><span>OU REJOINDRE</span></div>
+
+    <div class="lobby-join-row">
+      <input type="text" id="lobbyJoinCode" maxlength="8" placeholder="Code salle" autocomplete="off">
+      <button id="lobbyJoin" class="btn-multi" type="button">Rejoindre</button>
+    </div>
+
+    <div id="lobbyStatus" class="lobby-status"></div>
+    <div id="lobbyError" class="lobby-error hidden"></div>
+
+    <div class="btn-row">
+      <button id="lobbyBack" class="btn-sm" style="flex:1; padding:9px;">← Retour</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- Modale Guide des bonus -->
+<div id="guide-modal" class="overlay hidden">
+  <div class="modal">
+    <h2>Bonus &amp; Règles — Bomberman</h2>
+    <p class="modal-sub">Deux bonus seulement, cachés dans les blocs destructibles. Reste le dernier survivant !</p>
+    <div class="item-guide-grid" id="guide-grid"></div>
+    <div class="btn-row">
+      <button id="btn-close-guide" class="btn-primary">Fermer</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modale Résultat / Revanche -->
+<div id="result-modal" class="overlay hidden">
+  <div class="modal">
+    <h2 id="res-title">Fin de partie</h2>
+    <p class="modal-sub" id="res-sub"></p>
+    <div id="res-standings" style="margin-bottom:10px;"></div>
+    <div id="goRenameRow" class="go-rename-row hidden">
+      <label for="goName">Pseudo :</label>
+      <input type="text" id="goName" maxlength="14" autocomplete="off">
+    </div>
+    <div class="btn-row">
+      <button id="btn-rematch" class="btn-primary" style="flex:1;">Rejouer</button>
+      <button id="btn-back-menu" class="btn-sm" style="padding:10px 16px;">Configuration</button>
+    </div>
+  </div>
+</div>
+
+<script src="shared/utils.js"></script>
+<script src="shared/network.js"></script>
+<script src="shared/multiplayer-room.js"></script>
+<script src="js/config.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/input.js"></script>
+<script src="js/render.js"></script>
+<script src="js/multiplayer.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
+
