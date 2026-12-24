@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>JeuBomber — Arènes Arcade & Modes Aléatoires</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-size='36'%3E%F0%9F%92%A5%3C/text%3E%3C/svg%3E">
+  <title>JeuBomber — Arènes XXL & Modes Aléatoires</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230c0e14'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-size='36'%3E%F0%9F%92%A5%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/menus.css">
   <link rel="stylesheet" href="styles/game.css">
 </head>
-<body>
+<body class="in-menu">
 <div id="app">
-  <!-- Barre supérieure HUD -->
+  <!-- Barre supérieure HUD (en jeu) -->
   <header id="topbar">
     <div class="brand">
       <span class="brand-badge">💥</span>
@@ -62,7 +62,7 @@
       </div>
     </aside>
 
-    <!-- Zone centrale Canvas -->
+    <!-- Canvas central (plein écran derrière le menu) -->
     <section id="stage-wrap">
       <div id="canvas-shell">
         <canvas id="game"></canvas>
@@ -112,31 +112,79 @@
   </footer>
 </div>
 
-<!-- ===== HUB PRINCIPAL MODERNE ===== -->
-<div id="hub-modal" class="overlay">
-  <div class="modal">
-    <div class="hub-header">
-      <div class="hub-brand">
-        <div class="hub-logo">💥</div>
-        <div class="hub-title-wrap">
-          <h1>JEUBOMBER</h1>
-          <p>Arènes 32 joueurs • Modes &amp; mutateurs aléatoires • Fantôme Vengeur</p>
-        </div>
-      </div>
-      <div class="pseudo-box">
-        <span class="pseudo-avatar">👤</span>
+<!-- ===== ÉCRAN D'ACCUEIL PLEIN ÉCRAN (REFAIT DE 0) ===== -->
+<div id="hub-modal" class="hub-screen">
+  <div class="hub-topbar">
+    <div class="status-pill">
+      <span class="live-dot"></span>
+      <span>Arènes 32 joueurs</span>
+    </div>
+    <div class="hub-top-right">
+      <div class="pseudo-pill">
+        <span class="pseudo-dot">★</span>
         <input id="globalPlayerName" type="text" maxlength="14" placeholder="Ton pseudo" autocomplete="off" aria-label="Pseudo">
       </div>
+      <button id="btnHubGuide" class="btn-sm" type="button">Aide</button>
+      <button id="btnHubSound" class="btn-sm active" type="button">Son</button>
+    </div>
+  </div>
+
+  <div class="hub-hero">
+    <div class="hero-wordmark">
+      <span class="hero-kicker">Arcade · Multijoueur · Chaos</span>
+      <h1 class="hero-title">JEU<span>BOMBER</span></h1>
+      <p class="hero-sub">Des arènes plus grandes, un tirage aléatoire à chaque manche et un retour en Fantôme Vengeur.</p>
     </div>
 
-    <div id="hubTabs" class="hub-tabs">
-      <div id="hubTabIndicator" class="hub-tab-indicator" aria-hidden="true"></div>
-      <button class="hub-tab active" data-tab="public" type="button">En ligne</button>
-      <button class="hub-tab" data-tab="solo" type="button">Solo vs Bots</button>
-      <button class="hub-tab" data-tab="create" type="button">Créer / Code</button>
+    <div class="hero-actions">
+      <button class="play-cta primary" data-open-drawer="public" type="button">
+        <div class="cta-copy">
+          <strong>Jouer en ligne</strong>
+          <small>Arènes publiques 32j &amp; salles en direct</small>
+        </div>
+        <span class="cta-arrow">→</span>
+      </button>
+      <button class="play-cta solid" data-open-drawer="solo" type="button">
+        <div class="cta-copy">
+          <strong>Solo vs Bots</strong>
+          <small>Configurer mode, arène, taille &amp; règles</small>
+        </div>
+        <span class="cta-arrow">→</span>
+      </button>
+      <button class="play-cta outline" data-open-drawer="create" type="button">
+        <div class="cta-copy">
+          <strong>Salon privé / Code</strong>
+          <small>Créer une salle ou rejoindre un ami</small>
+        </div>
+        <span class="cta-arrow">→</span>
+      </button>
     </div>
 
-    <!-- ONGLET 1 : PARTIES PUBLIQUES -->
+    <button id="btnQuickRandomPlay" class="quick-rand-btn" type="button">
+      <span>🎲</span>
+      <span>Partie rapide 100% aléatoire →</span>
+    </button>
+  </div>
+
+  <div class="hub-footer">
+    <span><strong>Flèches / ZQSD</strong> bouger &nbsp;·&nbsp; <strong>Espace</strong> bombe / frappe fantôme &nbsp;·&nbsp; <strong>E / Shift</strong> détonateur</span>
+    <span id="hubBgArenaLabel">Aperçu en direct</span>
+  </div>
+</div>
+
+<!-- ===== TIROIR LATÉRAL DROIT (PARTIES / SOLO / CRÉER) ===== -->
+<div id="drawerBackdrop" class="drawer-backdrop"></div>
+<aside id="hubDrawer" class="hub-drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div>
+      <h2 id="drawerTitle" class="drawer-title">Parties en ligne</h2>
+      <p id="drawerSub" class="drawer-sub">Rejoins une arène ouverte instantanément</p>
+    </div>
+    <button id="btnCloseDrawer" class="drawer-close" type="button" aria-label="Fermer">✕</button>
+  </div>
+
+  <div class="drawer-body">
+    <!-- PANNEAU 1 : PARTIES PUBLIQUES -->
     <div class="hub-pane" data-pane="public">
       <div id="pubFeaturedArena"></div>
 
@@ -147,10 +195,10 @@
             <button class="filter-chip" data-status="waiting" type="button">En attente</button>
             <button class="filter-chip" data-status="playing" type="button">En cours</button>
           </div>
-          <button id="btnRefreshPublic" class="btn-ghost" type="button" style="padding:5px 10px; font-size:11.5px;"><span class="spin-ico">↻</span> Actualiser</button>
+          <button id="btnRefreshPublic" class="btn-ghost" type="button" style="padding:5px 10px;"><span class="spin-ico">↻</span> Actualiser</button>
         </div>
         <div class="filter-inputs">
-          <input id="pubFilterSearch" type="text" placeholder="Rechercher nom ou code…">
+          <input id="pubFilterSearch" type="text" placeholder="Nom ou code…">
           <select id="pubFilterMap"></select>
           <select id="pubFilterPreset"></select>
           <label class="filter-check"><input id="pubFilterOpen" type="checkbox"> Libres</label>
@@ -159,103 +207,109 @@
 
       <div class="pub-meta-row">
         <span id="pubRoomCount">Chargement…</span>
-        <span id="pubOfflineNote" class="hidden" style="color:#fde68a;">Mode local (annuaire hors-ligne)</span>
+        <span id="pubOfflineNote" class="hidden" style="color:var(--gold);">Mode local (hors-ligne)</span>
       </div>
       <div id="pubRoomsList" class="rooms-list"></div>
     </div>
 
-    <!-- ONGLET 2 : SOLO VS BOTS (ALÉATOIRE PAR DÉFAUT) -->
+    <!-- PANNEAU 2 : SOLO VS BOTS -->
     <div class="hub-pane hidden" data-pane="solo">
-      <div class="section-head">
-        <span class="section-label">Mode de jeu</span>
-        <button id="btnSoloShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Tout mélanger</button>
-      </div>
-      <div id="soloPresetBar" class="mode-grid"></div>
-
-      <div class="section-head">
-        <span class="section-label">Arène</span>
-      </div>
-      <div id="soloMapBar" class="map-grid"></div>
-
-      <div class="settings-strip">
-        <div class="field">
-          <label for="opt-players">Joueurs (2–32)</label>
-          <input type="number" id="opt-players" value="4" min="2" max="32" step="1">
+      <div class="section-block">
+        <div class="section-head">
+          <span class="section-label">01 / Mode de jeu</span>
+          <button id="btnSoloShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Mélanger</button>
         </div>
-        <div class="field">
-          <label for="opt-sets">Trophées pour gagner</label>
-          <select id="opt-sets">
-            <option value="1">1</option>
-            <option value="2">2</option>
-            <option value="3" selected>3</option>
-            <option value="5">5</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="opt-ai">Niveau des Bots</label>
-          <select id="opt-ai">
-            <option value="easy">Facile</option>
-            <option value="normal" selected>Normal</option>
-            <option value="hard">Difficile</option>
-          </select>
-        </div>
+        <div id="soloPresetBar" class="mode-grid"></div>
       </div>
 
-      <div class="toggle-grid">
-        <label class="toggle-pill"><input id="opt-mutators" type="checkbox" checked><span>Mutateurs</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="opt-skulls" type="checkbox" checked><span>Malédictions</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="opt-revenge" type="checkbox" checked><span>Fantôme</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="opt-random-pos" type="checkbox" checked><span>Spawns aléa.</span><span class="dot-sw"></span></label>
+      <div class="section-block">
+        <div class="section-head">
+          <span class="section-label">02 / Arène</span>
+        </div>
+        <div id="soloMapBar" class="map-grid"></div>
       </div>
 
-      <button id="btn-start-match" class="btn-primary" type="button">▶ Lancer la partie</button>
+      <div class="section-block">
+        <span class="section-label">03 / Paramètres</span>
+        <div class="settings-strip">
+          <div class="field">
+            <label for="opt-players">Joueurs (2–32)</label>
+            <input type="number" id="opt-players" value="6" min="2" max="32" step="1">
+          </div>
+          <div class="field">
+            <label for="opt-sets">Trophées</label>
+            <select id="opt-sets">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="5">5</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="opt-ai">Bots</label>
+            <select id="opt-ai">
+              <option value="easy">Facile</option>
+              <option value="normal" selected>Normal</option>
+              <option value="hard">Difficile</option>
+            </select>
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="toggle-pill"><input id="opt-mutators" type="checkbox" checked><span>Mutateurs aléatoires</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="opt-skulls" type="checkbox" checked><span>Malédictions</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="opt-revenge" type="checkbox" checked><span>Fantôme Vengeur</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="opt-random-pos" type="checkbox" checked><span>Spawns aléatoires</span><span class="dot-sw"></span></label>
+        </div>
+      </div>
     </div>
 
-    <!-- ONGLET 3 : CRÉER / REJOINDRE -->
+    <!-- PANNEAU 3 : CRÉER / REJOINDRE PAR CODE -->
     <div class="hub-pane hidden" data-pane="create">
-      <div class="section-head">
-        <span class="section-label">Mode de la salle</span>
-        <button id="btnCreateShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Mélanger</button>
-      </div>
-      <div id="createPresetBar" class="mode-grid"></div>
-
-      <div class="section-head">
-        <span class="section-label">Arène</span>
-      </div>
-      <div id="createMapBar" class="map-grid"></div>
-
-      <div class="form-grid three">
-        <div class="field">
-          <label for="cr-name">Nom de la salle</label>
-          <input id="cr-name" type="text" maxlength="28" placeholder="Ex: Arène des potes">
-        </div>
-        <div class="field">
-          <label for="cr-visibility">Visibilité</label>
-          <select id="cr-visibility">
-            <option value="public" selected>Publique</option>
-            <option value="private">Privée (code seul)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="cr-max">Joueurs max</label>
-          <input id="cr-max" type="number" min="2" max="32" value="16">
-        </div>
-      </div>
-
-      <div class="toggle-grid">
-        <label class="toggle-pill"><input id="cr-mutators" type="checkbox" checked><span>Mutateurs</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="cr-skulls" type="checkbox" checked><span>Malédictions</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="cr-revenge" type="checkbox" checked><span>Fantôme</span><span class="dot-sw"></span></label>
-        <label class="toggle-pill"><input id="cr-random-pos" type="checkbox" checked><span>Spawns aléa.</span><span class="dot-sw"></span></label>
-      </div>
-
-      <button id="btnCreateRoomSubmit" class="btn-primary" type="button">Créer la salle</button>
-
       <div class="join-private-box">
-        <span class="section-label">Rejoindre par code</span>
+        <span class="section-label">Rejoindre une salle par code</span>
         <div class="join-private-row">
           <input id="joinPrivateCode" type="text" maxlength="8" placeholder="CODE" autocomplete="off">
-          <button id="btnJoinCodeSubmit" class="btn-multi" type="button">Rejoindre</button>
+          <button id="btnJoinCodeSubmit" class="btn-multi" type="button">Entrer</button>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <div class="section-head">
+          <span class="section-label">01 / Mode de ta salle</span>
+          <button id="btnCreateShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Mélanger</button>
+        </div>
+        <div id="createPresetBar" class="mode-grid"></div>
+      </div>
+
+      <div class="section-block">
+        <span class="section-label">02 / Arène</span>
+        <div id="createMapBar" class="map-grid"></div>
+      </div>
+
+      <div class="section-block">
+        <span class="section-label">03 / Détails</span>
+        <div class="form-grid three">
+          <div class="field">
+            <label for="cr-name">Nom</label>
+            <input id="cr-name" type="text" maxlength="28" placeholder="Arène des potes">
+          </div>
+          <div class="field">
+            <label for="cr-visibility">Visibilité</label>
+            <select id="cr-visibility">
+              <option value="public" selected>Publique</option>
+              <option value="private">Privée</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cr-max">Max joueurs</label>
+            <input id="cr-max" type="number" min="2" max="32" value="16">
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="toggle-pill"><input id="cr-mutators" type="checkbox" checked><span>Mutateurs aléatoires</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="cr-skulls" type="checkbox" checked><span>Malédictions</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="cr-revenge" type="checkbox" checked><span>Fantôme Vengeur</span><span class="dot-sw"></span></label>
+          <label class="toggle-pill"><input id="cr-random-pos" type="checkbox" checked><span>Spawns aléatoires</span><span class="dot-sw"></span></label>
         </div>
       </div>
     </div>
@@ -263,6 +317,49 @@
     <div id="hubStatus" class="lobby-status"></div>
     <div id="hubError" class="lobby-error hidden"></div>
   </div>
+
+  <div class="drawer-foot">
+    <button id="btn-start-match" class="btn-primary hidden" type="button">▶ Lancer la partie</button>
+    <button id="btnCreateRoomSubmit" class="btn-primary hidden" type="button">Créer la salle</button>
+  </div>
+</aside>
+
+<!-- ===== PRÉSENTATION ANIMÉE DE LA MANCHE (ROULETTE TIRAGE) ===== -->
+<div id="introOverlay" class="intro-overlay hidden" title="Clique pour passer en Solo">
+  <div class="intro-top">
+    <div id="introRoundBadge" class="intro-round-badge">MANCHE 1</div>
+    <div id="introMetaLine" class="intro-meta">6 joueurs • Arène 19×15</div>
+  </div>
+
+  <div class="intro-cards">
+    <div id="introCardMap" class="roulette-card">
+      <span class="rc-label">Arène</span>
+      <div class="rc-icon">🎲</div>
+      <div class="rc-name">…</div>
+      <div class="rc-sub">…</div>
+      <span class="rc-tag">TIRAGE</span>
+    </div>
+    <div id="introCardPreset" class="roulette-card">
+      <span class="rc-label">Mode</span>
+      <div class="rc-icon">🎲</div>
+      <div class="rc-name">…</div>
+      <div class="rc-sub">…</div>
+      <span class="rc-tag">TIRAGE</span>
+    </div>
+    <div id="introCardMutator" class="roulette-card">
+      <span class="rc-label">Mutateur</span>
+      <div class="rc-icon">🎲</div>
+      <div class="rc-name">…</div>
+      <div class="rc-sub">…</div>
+      <span class="rc-tag">TIRAGE</span>
+    </div>
+  </div>
+
+  <div id="introRulesStrip" class="intro-rules"></div>
+
+  <div class="intro-progress"><div id="introProgressFill"></div></div>
+  <div id="introGoLabel" class="intro-go-num"></div>
+  <div id="introSkipHint" class="intro-skip">Clique ou appuie sur Espace pour passer</div>
 </div>
 
 <!-- ===== SALON ACTIF ===== -->
@@ -271,7 +368,7 @@
     <div class="active-room-top">
       <div>
         <div id="activeRoomVis" class="pill-wait" style="display:inline-block; margin-bottom:5px;">Publique</div>
-        <h2 id="activeRoomTitle" style="margin:0; font-size:19px;">Salle</h2>
+        <h2 id="activeRoomTitle" style="margin:0; font-size:20px;">Salle</h2>
       </div>
       <div style="display:flex; align-items:center; gap:9px;">
         <span id="activeRoomCode" class="active-code-big">------</span>
@@ -279,18 +376,20 @@
       </div>
     </div>
 
-    <div class="section-head">
-      <span class="section-label">Mode</span>
-      <button id="btnActiveShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Mélanger</button>
+    <div class="section-block">
+      <div class="section-head">
+        <span class="section-label">Mode</span>
+        <button id="btnActiveShuffle" class="btn-ghost" type="button"><span class="dice-ico">🎲</span> Mélanger</button>
+      </div>
+      <div id="activePresetBar" class="mode-grid"></div>
     </div>
-    <div id="activePresetBar" class="mode-grid"></div>
 
-    <div class="section-head">
+    <div class="section-block" style="margin-top:14px;">
       <span class="section-label">Arène</span>
+      <div id="activeMapBar" class="map-grid"></div>
     </div>
-    <div id="activeMapBar" class="map-grid"></div>
 
-    <div id="activeLobbyConfig" class="settings-strip">
+    <div id="activeLobbyConfig" class="settings-strip" style="margin-top:14px;">
       <div class="field">
         <label for="al-sets">Trophées</label>
         <select id="al-sets"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select>
@@ -305,11 +404,11 @@
       </div>
     </div>
 
-    <div class="toggle-grid">
-      <label class="toggle-pill"><input id="al-mutators" type="checkbox"><span>Mutateurs</span><span class="dot-sw"></span></label>
+    <div class="toggle-grid" style="margin-top:12px;">
+      <label class="toggle-pill"><input id="al-mutators" type="checkbox"><span>Mutateurs aléatoires</span><span class="dot-sw"></span></label>
       <label class="toggle-pill"><input id="al-skulls" type="checkbox"><span>Malédictions</span><span class="dot-sw"></span></label>
-      <label class="toggle-pill"><input id="al-revenge" type="checkbox"><span>Fantôme</span><span class="dot-sw"></span></label>
-      <label class="toggle-pill"><input id="al-random-pos" type="checkbox"><span>Spawns aléa.</span><span class="dot-sw"></span></label>
+      <label class="toggle-pill"><input id="al-revenge" type="checkbox"><span>Fantôme Vengeur</span><span class="dot-sw"></span></label>
+      <label class="toggle-pill"><input id="al-random-pos" type="checkbox"><span>Spawns aléatoires</span><span class="dot-sw"></span></label>
     </div>
 
     <div id="activeLobbyPlayers" class="lobby-players"></div>
@@ -318,7 +417,7 @@
     <div id="activeLobbyError" class="lobby-error hidden"></div>
 
     <div class="btn-row">
-      <button id="btnLeaveActiveLobby" class="btn-sm" style="flex:1; padding:10px;" type="button">← Quitter la salle</button>
+      <button id="btnLeaveActiveLobby" class="btn-sm" style="flex:1; padding:11px;" type="button">← Quitter la salle</button>
     </div>
   </div>
 </div>
@@ -351,7 +450,7 @@
       <button id="btn-host-config" class="btn-multi hidden" style="flex:1;" type="button">Changer réglages</button>
     </div>
     <div class="btn-row">
-      <button id="btn-back-menu" class="btn-sm" style="flex:1; padding:10px;" type="button">Menu principal</button>
+      <button id="btn-back-menu" class="btn-sm" style="flex:1; padding:11px;" type="button">Menu principal</button>
     </div>
   </div>
 </div>
@@ -372,6 +471,7 @@
 <script src="js/render/renderer.js"></script>
 <script src="js/net/lobby-api.js"></script>
 <script src="js/net/multiplayer.js"></script>
+<script src="js/ui/intro.js"></script>
 <script src="js/ui/hud.js"></script>
 <script src="js/ui/menus.js"></script>
 <script src="js/main.js"></script>

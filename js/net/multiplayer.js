@@ -363,22 +363,26 @@ const Multi = (() => {
     Renderer.resizeCanvas();
 
     const cdOverlay = document.getElementById('countdownOverlay');
-    const cdNum = document.getElementById('countdownNum');
-    const cdSub = document.getElementById('countdownSub');
-    const mapLbl = (MAP_DEFS[roomConfig.mapType] || MAP_DEFS.classic).label;
-    cdNum.textContent = '3';
-    cdSub.textContent = `${roster.length} joueurs • ${mapLbl} (${engine.cols}×${engine.rows}) • ${roomConfig.setsToWin} trophées`;
-    cdOverlay.classList.remove('hidden');
+    cdOverlay.classList.add('hidden');
+    const delayToStart = Math.max(2200, Math.min(5500, matchStartUtcMs - (Date.now() + clockOffsetMs)));
 
-    SharedRoom.runSyncedCountdown({
-      matchStartUtcMs,
-      clockOffsetMs,
-      numEl: cdNum,
-      stepIntervalMs: 800,
-      timers: countdownTimers,
-      isCancelled: () => phase !== 'countdown',
-      onStepSound: (isGo) => sfx.playCountdown(isGo),
+    MatchIntro.play({
+      round: engine.roundNumber,
+      map: engine.effectiveMap,
+      preset: engine.effectivePreset,
+      mutator: engine.roundMutator,
+      cols: engine.cols,
+      rows: engine.rows,
+      startBombs: engine.roundStartBombs,
+      startRange: engine.roundStartRange,
+      startSpeed: engine.roundStartSpeed,
+      timeLimit: engine.roundTimeLimit,
+      randomMap: roomConfig.mapType === 'random_pick',
+      randomPreset: roomConfig.preset === 'random',
+      randomMutator: roomConfig.enableMutators !== false,
+      durationMs: delayToStart,
       onComplete: () => {
+        if (phase !== 'countdown') return;
         clearCountdownTimers();
         cdOverlay.classList.add('hidden');
         phase = 'playing';
@@ -447,6 +451,7 @@ const Multi = (() => {
   function returnGroupToLobby() {
     if (!net || !net.connected || net.role !== 'host') return;
     clearCountdownTimers();
+    MatchIntro.hide();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
     net.setLocked(false);
@@ -655,6 +660,7 @@ const Multi = (() => {
   function onDisconnect(reason) {
     stopPublicHeartbeat(false);
     clearCountdownTimers();
+    MatchIntro.hide();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
     if (phase === 'playing' || phase === 'countdown') {
@@ -673,6 +679,7 @@ const Multi = (() => {
     if (resultShown) return;
     resultShown = true;
     clearCountdownTimers();
+    MatchIntro.hide();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
     phase = 'finished';
@@ -728,6 +735,7 @@ const Multi = (() => {
   function leave() {
     stopPublicHeartbeat(true);
     clearCountdownTimers();
+    MatchIntro.hide();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
     if (net) net.disconnect(true);

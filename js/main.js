@@ -16,12 +16,36 @@
     }
   };
 
-  // Aperçu aléatoire de l'arène en arrière-plan du hub
+  // Aperçu aléatoire plein écran de l'arène en arrière-plan du hub
+  engine.config.playerCount = 8;
   engine.config.mapType = 'random_pick';
   engine.config.preset = 'random';
   engine.startRound(Date.now() >>> 0);
   engine.phase = 'menu';
+  Menus.updateBgArenaLabel();
   Renderer.resizeCanvas();
+
+  // Déclenche automatiquement la présentation animée (roulette de tirage) à chaque manche Solo
+  engine.eventListeners.push((ev) => {
+    if (ev.type === 'round_start' && !engine.networkMode && engine.phase === 'intro' && !document.body.classList.contains('in-menu')) {
+      MatchIntro.play({
+        round: ev.round,
+        map: ev.map,
+        preset: ev.preset,
+        mutator: ev.mutator,
+        cols: ev.cols,
+        rows: ev.rows,
+        startBombs: ev.startBombs,
+        startRange: ev.startRange,
+        startSpeed: ev.startSpeed,
+        timeLimit: ev.timeLimit,
+        randomMap: ev.randomMap,
+        randomPreset: ev.randomPreset,
+        randomMutator: ev.randomMutator,
+        durationMs: 3600
+      });
+    }
+  });
 
   let lastFrameTime = performance.now();
   let accumulator = 0;

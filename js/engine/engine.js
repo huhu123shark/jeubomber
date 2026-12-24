@@ -163,7 +163,10 @@ class BombermanEngine {
     this.rng = createRNG(seed);
     this.tick = 0;
     this.phase = startInCountdown ? 'countdown' : 'intro';
-    this.phaseTimer = 1.75;
+    // Durée suffisante pour l'animation de tirage/présentation (skippable en solo)
+    this.phaseTimer = startInCountdown ? 1.65 : 3.65;
+    this.introDuration = this.phaseTimer;
+    this.skipIntroRequested = false;
 
     // Résoudre le mode, la carte et le mutateur de manche (aléatoire ou fixe)
     const count = this.roster ? this.roster.length : this.config.playerCount;
@@ -263,9 +266,24 @@ class BombermanEngine {
     const sub = this.roundMutator !== 'none'
       ? `${mapLbl} • ${mutDef.icon} ${mutDef.label}`
       : `${mapLbl} • ${presetDef.label}`;
-    if (!startInCountdown) this.showBanner(`MANCHE ${this.roundNumber}`, sub, 1.65);
+    if (!startInCountdown) this.bannerTimer = 0;
     else this.bannerTimer = 0;
-    this.emitEvent('round_start', { round: this.roundNumber, seed, map: this.effectiveMap, mutator: this.roundMutator });
+    this.emitEvent('round_start', {
+      round: this.roundNumber, seed,
+      map: this.effectiveMap, preset: this.effectivePreset, mutator: this.roundMutator,
+      cols: this.cols, rows: this.rows,
+      startBombs: this.roundStartBombs, startRange: this.roundStartRange, startSpeed: this.roundStartSpeed,
+      timeLimit: this.roundTimeLimit,
+      randomMap: this.config.mapType === 'random_pick',
+      randomPreset: this.config.preset === 'random',
+      randomMutator: this.config.enableMutators !== false
+    });
+  }
+
+  requestSkipIntro() {
+    if (this.phase === 'intro' && !this.networkMode) {
+      this.skipIntroRequested = true;
+    }
   }
 
   setRemoteInput(playerId, packet) {
@@ -364,9 +382,17 @@ class BombermanEngine {
     }
 
     if (this.phase === 'intro') {
+      if (this.skipIntroRequested) {
+        this.skipIntroRequested = false;
+        this.phase = 'playing';
+        this.showBanner('GO !', '', 0.6);
+        return;
+      }
       this.phaseTimer -= FIXED_DT;
-      if (this.phaseTimer <= 0.45 && this.bannerSub !== 'GO !') this.showBanner('GO !', '', 0.65);
-      if (this.phaseTimer <= 0) this.phase = 'playing';
+      if (this.phaseTimer <= 0) {
+        this.phase = 'playing';
+        this.showBanner('GO !', '', 0.65);
+      }
       return;
     }
 

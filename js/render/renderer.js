@@ -54,14 +54,15 @@ const Renderer = (() => {
   function isZoomMode() { return zoomMode; }
 
   function getViewDims() {
-    if (zoomMode) return { viewCols: Math.min(engine.cols, 15), viewRows: Math.min(engine.rows, 13) };
+    if (zoomMode) return { viewCols: Math.min(engine.cols, 19), viewRows: Math.min(engine.rows, 15) };
     return { viewCols: engine.cols, viewRows: engine.rows };
   }
 
   function resizeCanvas() {
     const rect = stageWrap.getBoundingClientRect();
-    const availW = Math.max(200, rect.width - 14);
-    const availH = Math.max(200, rect.height - 14);
+    const isMenu = engine.phase === 'menu';
+    const availW = Math.max(200, isMenu ? rect.width : (rect.width - 10));
+    const availH = Math.max(200, isMenu ? rect.height : (rect.height - 10));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const { viewCols, viewRows } = getViewDims();
     tileSize = Math.max(10, Math.floor(Math.min(availW / viewCols, availH / viewRows)));

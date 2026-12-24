@@ -147,6 +147,14 @@ class SoundEngine {
     this.tone(isGo ? 880 : 440, isGo ? 0.22 : 0.1, 'square', 0.07);
   }
 
+  playTick() {
+    this.tone(520 + Math.random() * 180, 0.035, 'triangle', 0.035);
+  }
+
+  playLockIn(pitch = 1) {
+    this.tone(520 * pitch, 0.08, 'triangle', 0.065, 780 * pitch);
+  }
+
   playRemoteSfx(name, arg) {
     switch (name) {
       case 'place':    this.playPlace(true); break;

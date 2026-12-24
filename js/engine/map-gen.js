@@ -13,8 +13,8 @@ const MapGen = (() => {
   function getMapSize(count) {
     const n = Math.max(2, Math.min(BM.MAX_MULTI_PLAYERS, Math.floor(count) || 2));
     return {
-      cols: makeOdd(Math.max(11, Math.ceil(Math.sqrt(n) * 4.5) + 4)),
-      rows: makeOdd(Math.max(9, Math.ceil(Math.sqrt(n) * 3.8) + 3))
+      cols: makeOdd(Math.max(15, Math.ceil(Math.sqrt(n) * 5.6) + 5)),
+      rows: makeOdd(Math.max(11, Math.ceil(Math.sqrt(n) * 4.4) + 3))
     };
   }
 
