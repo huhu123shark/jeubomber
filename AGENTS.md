@@ -1,7 +1,7 @@
 # AGENTS.md — jeubomber
 
 - **Projet** : `jeubomber` — jeu Bomberman arcade autonome (solo vs bots + multijoueur en ligne)
-- **Repo GitHub** : à renseigner après création du dépôt distant (`git remote -v`)
+- **Repo GitHub** : https://github.com/huhu123shark/jeubomber
 
 ## Structure
 
