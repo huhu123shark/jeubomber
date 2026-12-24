@@ -18,9 +18,16 @@ const HUD = (() => {
   const elBannerSub = document.getElementById('banner-sub');
   const elKillFeed = document.getElementById('killfeed');
   const elModeBadge = document.getElementById('mode-info-text');
+  const elMutatorBox = document.getElementById('mutator-box');
   const btnDetonate = document.getElementById('btn-touch-detonate');
+  const btnTouchAction = document.getElementById('btn-touch-action');
+  const elTouchAIcon = document.getElementById('touch-a-icon');
+  const elTouchASub = document.getElementById('touch-a-sub');
 
   let lastHudUpdate = 0;
+  let lastKillFeedSig = '';
+  let lastMutatorKey = '';
+  let lastCdText = '';
 
   function updateHUD(nowMs) {
     if (engine.bannerTimer > 0) {
@@ -29,6 +36,20 @@ const HUD = (() => {
       elBannerSub.textContent = engine.bannerSub;
     } else {
       elBanner.classList.remove('visible');
+    }
+
+    // Punch animation sur les chiffres du compte à rebours
+    const cdEl = document.getElementById('countdownNum');
+    if (cdEl && !cdEl.parentElement.classList.contains('hidden')) {
+      const txt = cdEl.textContent;
+      if (txt !== lastCdText) {
+        lastCdText = txt;
+        cdEl.classList.remove('punch');
+        void cdEl.offsetWidth;
+        cdEl.classList.add('punch');
+      }
+    } else {
+      lastCdText = '';
     }
 
     if (nowMs - lastHudUpdate < 100) return;
@@ -40,12 +61,19 @@ const HUD = (() => {
     elTimer.textContent = `${mm}:${ss}`;
     elTimer.classList.toggle('hurry', engine.hurryTriggered && engine.phase === 'playing');
 
-    // Killfeed overlay
+    // Killfeed overlay : ne reconstruit que si un message a été ajouté/retiré (animations fluides !)
     if (elKillFeed) {
-      elKillFeed.innerHTML = engine.killFeed.map((kf) => {
-        const op = Math.min(1, kf.timer / 0.6).toFixed(2);
-        return `<div class="kf-item" style="color:${kf.color}; opacity:${op};">${escapeHtml(kf.text)}</div>`;
-      }).join('');
+      const kfSig = engine.killFeed.map((kf) => kf.id).join(',');
+      if (kfSig !== lastKillFeedSig) {
+        lastKillFeedSig = kfSig;
+        elKillFeed.innerHTML = engine.killFeed.map((kf) =>
+          `<div class="kf-item" data-kfid="${kf.id}" style="color:${kf.color};">${escapeHtml(kf.text)}</div>`
+        ).join('');
+      }
+      engine.killFeed.forEach((kf) => {
+        const node = elKillFeed.querySelector(`[data-kfid="${kf.id}"]`);
+        if (node) node.style.opacity = Math.min(1, kf.timer / 0.6).toFixed(2);
+      });
     }
 
     // Scoreboard
@@ -57,7 +85,7 @@ const HUD = (() => {
       if (p.id === engine.localPlayerId) cls.push('local');
       if (p.revenge) cls.push('revenge');
       else if (p.disconnected || !p.alive) cls.push('dead');
-      const statusTxt = p.disconnected ? 'DÉCO.' : (p.revenge ? '👻 VENGEANCE' : (p.alive ? '' : 'K.O.'));
+      const statusTxt = p.disconnected ? 'DÉCO.' : (p.revenge ? '👻 FANTÔME' : (p.alive ? '' : 'K.O.'));
       sbHtml += `
         <div class="${cls.join(' ')}">
           <div class="player-left">
@@ -72,10 +100,25 @@ const HUD = (() => {
     elScoreboard.innerHTML = sbHtml;
     elMobScores.innerHTML = mobScoreHtml;
 
+    if (elMutatorBox && engine.roundMutator !== lastMutatorKey) {
+      lastMutatorKey = engine.roundMutator;
+      const mut = MUTATOR_DEFS[engine.roundMutator] || MUTATOR_DEFS.none;
+      elMutatorBox.innerHTML = `
+        <div class="mutator-badge" style="border-color:${mut.color}55; background:${mut.color}1a;">
+          <span style="font-size:18px;">${mut.icon}</span>
+          <div>
+            <strong>${escapeHtml(mut.label)}</strong>
+            <small>${escapeHtml(mut.desc)}</small>
+          </div>
+        </div>`;
+    }
+
     if (elModeBadge) {
-      const mapLbl = (MAP_DEFS[engine.config.mapType] || MAP_DEFS.classic).label;
-      const preLbl = (GAME_PRESETS[engine.config.preset] || GAME_PRESETS.classic).label;
-      elModeBadge.innerHTML = `${engine.networkMode ? '🌐 <strong>En ligne</strong>' : '🤖 <strong>Solo vs Bots</strong>'} • ${mapLbl} • ${preLbl}`;
+      const effMap = engine.effectiveMap || engine.config.mapType;
+      const effPre = engine.effectivePreset || engine.config.preset;
+      const mapLbl = (MAP_DEFS[effMap] || MAP_DEFS.classic).label;
+      const preLbl = (GAME_PRESETS[effPre] || GAME_PRESETS.classic).label;
+      elModeBadge.innerHTML = `${engine.networkMode ? '🌐 <strong>En ligne</strong>' : '🤖 <strong>Solo</strong>'} • ${escapeHtml(mapLbl)} • ${escapeHtml(preLbl)}`;
     }
 
     const lp = engine.players.find((p) => p.id === engine.localPlayerId) || engine.players[0];
@@ -106,7 +149,17 @@ const HUD = (() => {
       }
       elMobStats.innerHTML = mobHtml;
 
-      // Bouton tactile Détonateur intelligent : s'illumine quand on a une bombe télécommandée posée
+      // Bouton tactile principal : Bombe ou Frappe Fantôme !
+      if (btnTouchAction && elTouchAIcon && elTouchASub) {
+        const isGhost = !lp.alive && !!lp.revenge;
+        btnTouchAction.classList.toggle('ghost-mode', isGhost);
+        elTouchAIcon.textContent = isGhost ? '👻' : '💣';
+        elTouchASub.textContent = isGhost
+          ? (lp.revengeCooldown > 0.05 ? `${lp.revengeCooldown.toFixed(1)}s` : 'FRAPPE')
+          : 'BOMBE';
+      }
+
+      // Bouton tactile Détonateur intelligent
       if (btnDetonate) {
         const hasRemote = !!lp.hasRemote && lp.alive;
         const armed = hasRemote && engine.hasRemoteBombsOut(lp.id);

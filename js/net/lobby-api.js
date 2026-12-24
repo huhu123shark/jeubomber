@@ -27,10 +27,10 @@ const LobbyAPI = (() => {
           status: 'waiting',
           players: 0,
           maxPlayers: 32,
-          mapType: 'classic',
-          preset: 'classic',
+          mapType: 'random_pick',
+          preset: 'random',
           setsToWin: 3,
-          timeLimit: 120
+          timeLimit: 105
         }]
       };
     }

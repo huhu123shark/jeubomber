@@ -30,16 +30,17 @@ const Multi = (() => {
 
   let roomConfig = {
     setsToWin: 3,
-    timeLimit: 120,
-    randomPositions: false,
-    mapType: 'classic',
+    timeLimit: 105,
+    randomPositions: true,
+    mapType: 'random_pick',
     chainMode: 'all',
-    preset: 'classic',
+    preset: 'random',
     startBombs: 1,
-    startRange: 1,
+    startRange: 2,
     startSpeed: 1,
     enableSkulls: true,
     enableRevenge: true,
+    enableMutators: true,
     enableAirdrops: true
   };
 
@@ -54,13 +55,13 @@ const Multi = (() => {
     const validMaps = Object.keys(MAP_DEFS);
     const validChains = ['all', 'enemies', 'off'];
     const validPresets = Object.keys(GAME_PRESETS);
-    const preset = validPresets.includes(c.preset) ? c.preset : 'classic';
-    const pDef = GAME_PRESETS[preset] || GAME_PRESETS.classic;
+    const preset = validPresets.includes(c.preset) ? c.preset : 'random';
+    const pDef = GAME_PRESETS[preset] || GAME_PRESETS.random;
     return {
       setsToWin: sanitizeInt(c.setsToWin, 1, 5, 3),
       timeLimit: sanitizeInt(c.timeLimit, 20, 300, pDef.timeLimit),
-      randomPositions: !!c.randomPositions,
-      mapType: validMaps.includes(c.mapType) ? c.mapType : 'classic',
+      randomPositions: c.randomPositions !== false,
+      mapType: validMaps.includes(c.mapType) ? c.mapType : 'random_pick',
       chainMode: validChains.includes(c.chainMode) ? c.chainMode : 'all',
       preset,
       startBombs: pDef.startBombs,
@@ -68,6 +69,7 @@ const Multi = (() => {
       startSpeed: pDef.startSpeed,
       enableSkulls: c.enableSkulls !== false,
       enableRevenge: c.enableRevenge !== false,
+      enableMutators: c.enableMutators !== false,
       enableAirdrops: c.enableAirdrops !== false
     };
   }

@@ -105,7 +105,7 @@ const PlayerPhysics = (() => {
       else dy = Math.sign(rawDy);
     }
 
-    const isIce = eng.config.mapType === 'ice';
+    const isIce = eng.effectiveMap === 'ice' || eng.roundMutator === 'ice_surface';
     p.moving = (mag > 0.02 && (dx !== 0 || dy !== 0));
     if (p.moving) {
       const step = eng.getPlayerSpeed(p) * mag * dt;
@@ -162,57 +162,44 @@ const PlayerPhysics = (() => {
   }
 
   function enterRevengeMode(eng, p) {
-    const minX = 0.5;
-    const maxX = eng.cols - 0.5;
-    const minY = 0.5;
-    const maxY = eng.rows - 0.5;
-    const dTop = p.y - minY;
-    const dBot = maxY - p.y;
-    const dLeft = p.x - minX;
-    const dRight = maxX - p.x;
-    const m = Math.min(dTop, dBot, dLeft, dRight);
-    if (m === dTop) { p.y = minY; p.dir = 1; }
-    else if (m === dBot) { p.y = maxY; p.dir = 0; }
-    else if (m === dLeft) { p.x = minX; p.dir = 3; }
-    else { p.x = maxX; p.dir = 2; }
-    p.x = Math.max(minX, Math.min(maxX, p.x));
-    p.y = Math.max(minY, Math.min(maxY, p.y));
+    // Le joueur devient un Fantôme Vengeur qui plane librement dans l'arène
+    p.x = Math.max(1.5, Math.min(eng.cols - 1.5, p.x));
+    p.y = Math.max(1.5, Math.min(eng.rows - 1.5, p.y));
     p.revenge = true;
-    p.revengeCooldown = 1.4;
-    eng.addFloatingText(p.x, p.y - 0.4, 'Mode Vengeance !', '#f97316');
+    p.revengeUsed = true;
+    p.revengeCooldown = 1.2;
+    p.revengeMaxCd = 2.6;
+    p.moving = false;
+    eng.addFloatingText(p.x, p.y - 0.45, 'Fantôme Vengeur !', '#38bdf8');
   }
 
   function updateRevengePlayer(eng, p, inp, dt) {
     if (p.revengeCooldown > 0) p.revengeCooldown = Math.max(0, p.revengeCooldown - dt);
-    const minX = 0.5;
-    const maxX = eng.cols - 0.5;
-    const minY = 0.5;
-    const maxY = eng.rows - 0.5;
-    const spd = 5.2 * dt;
 
-    const dx = Math.abs(inp.dx || 0) > 0.2 ? Math.sign(inp.dx) : 0;
-    const dy = Math.abs(inp.dy || 0) > 0.2 ? Math.sign(inp.dy) : 0;
-    const onTop = p.y <= minY + 0.05;
-    const onBot = p.y >= maxY - 0.05;
-    const onLeft = p.x <= minX + 0.05;
-    const onRight = p.x >= maxX - 0.05;
+    const minX = 1.5;
+    const maxX = eng.cols - 1.5;
+    const minY = 1.5;
+    const maxY = eng.rows - 1.5;
 
-    let moved = false;
-    if ((onTop || onBot) && dx !== 0) { p.x = Math.max(minX, Math.min(maxX, p.x + dx * spd)); moved = true; }
-    else if ((onLeft || onRight) && dy !== 0) { p.y = Math.max(minY, Math.min(maxY, p.y + dy * spd)); moved = true; }
-    else if (onTop && dy > 0 && (onLeft || onRight)) { p.y = Math.min(maxY, p.y + spd); moved = true; }
-    else if (onBot && dy < 0 && (onLeft || onRight)) { p.y = Math.max(minY, p.y - spd); moved = true; }
-    else if (onLeft && dx > 0 && (onTop || onBot)) { p.x = Math.min(maxX, p.x + spd); moved = true; }
-    else if (onRight && dx < 0 && (onTop || onBot)) { p.x = Math.max(minX, p.x - spd); moved = true; }
+    // Vol spectral fluide dans toute l'arène (traverse blocs et bombes)
+    const rx = inp.dx || 0;
+    const ry = inp.dy || 0;
+    const mag = Math.min(1, Math.hypot(rx, ry));
+    if (mag > 0.14) {
+      const spd = 5.4 * mag * dt;
+      const nx = rx / Math.hypot(rx, ry);
+      const ny = ry / Math.hypot(rx, ry);
+      p.x = Math.max(minX, Math.min(maxX, p.x + nx * spd));
+      p.y = Math.max(minY, Math.min(maxY, p.y + ny * spd));
+      if (Math.abs(nx) > Math.abs(ny)) p.dir = nx < 0 ? 2 : 3;
+      else p.dir = ny < 0 ? 0 : 1;
+      p.moving = true;
+      p.animTime += dt * 7;
+    } else {
+      p.moving = false;
+    }
 
-    if (p.y <= minY + 0.05) p.dir = 1;
-    else if (p.y >= maxY - 0.05) p.dir = 0;
-    else if (p.x <= minX + 0.05) p.dir = 3;
-    else p.dir = 2;
-
-    p.moving = moved;
-    if (moved) p.animTime += dt * 8;
-
+    // Frappe Fantôme : largue une bombe télégraphée exactement sur la case visée
     if (inp.btnA && !p.prevA && p.revengeCooldown <= 0) {
       Combat.throwRevengeBomb(eng, p);
     }

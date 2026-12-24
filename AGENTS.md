@@ -24,3 +24,4 @@
 - `worker.js` + `wrangler.jsonc` — Worker Cloudflare unifié (`ASSETS`, `GameRoom`, `LobbyDirectory`)
 
 Toujours vérifier `git remote -v` dans ce dossier avant de pusher.
+Toujours commit et push à la fin de chaque demande utilisateur.

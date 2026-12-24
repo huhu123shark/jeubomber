@@ -67,16 +67,17 @@ const MapGen = (() => {
     return out;
   }
 
-  function buildItemDeck(softCount, rng, enableSkulls) {
-    const total = Math.min(softCount, Math.max(6, Math.round(softCount * 0.58)));
+  function buildItemDeck(softCount, rng, enableSkulls, mutator = 'none') {
+    const ratio = mutator === 'loot_rain' ? 0.68 : 0.52;
+    const total = Math.min(softCount, Math.max(5, Math.round(softCount * ratio)));
     const deck = [];
     for (let i = 0; i < total; i++) {
       const r = rng();
       if (r < 0.30) deck.push('bomb_up');
       else if (r < 0.58) deck.push('range_up');
       else if (r < 0.78) deck.push('speed_up');
-      else if (r < 0.87) deck.push('shield');
-      else if (r < 0.94) deck.push('remote');
+      else if (r < 0.88) deck.push('shield');
+      else if (r < 0.95) deck.push('remote');
       else deck.push(enableSkulls ? 'skull' : 'speed_up');
     }
     for (let i = deck.length - 1; i > 0; i--) {
@@ -86,7 +87,7 @@ const MapGen = (() => {
     return deck;
   }
 
-  function buildSuddenDeathSpiral(cols, rows) {
+  function buildSuddenDeathSpiral(cols, rows, rng = null) {
     const seq = [];
     let left = 1;
     let right = cols - 2;
@@ -106,13 +107,22 @@ const MapGen = (() => {
         left++;
       }
     }
+    // Parfois inverser le sens de la spirale pour plus de variété
+    if (rng && rng() < 0.35) {
+      for (let i = 0; i < Math.min(seq.length, cols * 2); i++) {
+        const j = i + Math.floor(rng() * 3);
+        if (j < seq.length) {
+          const t = seq[i]; seq[i] = seq[j]; seq[j] = t;
+        }
+      }
+    }
     return seq.map((c) => [c]);
   }
 
-  function generateArena(cols, rows, count, config, rng) {
+  function generateArena(cols, rows, count, config, rng, effectiveMap = null, mutator = 'none') {
     const grid = Array.from({ length: rows }, () => new Array(cols).fill(TILE_EMPTY));
     const hiddenItems = Array.from({ length: rows }, () => new Array(cols).fill(null));
-    const mapType = config.mapType || 'classic';
+    const mapType = effectiveMap || (config.mapType && config.mapType !== 'random_pick' ? config.mapType : rollRandomMap(rng));
     const cx = Math.floor(cols / 2);
     const cy = Math.floor(rows / 2);
 
@@ -155,15 +165,18 @@ const MapGen = (() => {
     }
 
     if (mapType === 'random') {
+      const hardProb = 0.14 + rng() * 0.12;
       for (let y = 1; y < rows - 1; y++) {
         for (let x = 1; x < cols - 1; x++) {
           if (grid[y][x] !== TILE_EMPTY || safeSet.has(`${x},${y}`)) continue;
-          if (rng() < 0.2) grid[y][x] = TILE_HARD;
+          if (rng() < hardProb) grid[y][x] = TILE_HARD;
         }
       }
     }
 
-    const softDensity = mapType === 'ice' ? 0.68 : 0.78;
+    // Densité légèrement variée à chaque manche pour éviter la répétition
+    const baseDensity = mapType === 'open' ? 0.56 : (mapType === 'ice' ? 0.60 : 0.68);
+    const softDensity = baseDensity + (rng() - 0.5) * 0.16;
     const softCoords = [];
     for (let y = 1; y < rows - 1; y++) {
       for (let x = 1; x < cols - 1; x++) {
@@ -175,7 +188,7 @@ const MapGen = (() => {
       }
     }
 
-    const deck = buildItemDeck(softCoords.length, rng, !!config.enableSkulls);
+    const deck = buildItemDeck(softCoords.length, rng, !!config.enableSkulls, mutator);
     for (let i = softCoords.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       const tmp = softCoords[i]; softCoords[i] = softCoords[j]; softCoords[j] = tmp;
@@ -188,7 +201,8 @@ const MapGen = (() => {
       grid,
       hiddenItems,
       spawns,
-      suddenDeathQueue: buildSuddenDeathSpiral(cols, rows)
+      mapType,
+      suddenDeathQueue: buildSuddenDeathSpiral(cols, rows, rng)
     };
   }
 

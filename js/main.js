@@ -16,8 +16,10 @@
     }
   };
 
-  // Aperçu de l'arène en arrière-plan du hub
-  engine.startRound(20050519);
+  // Aperçu aléatoire de l'arène en arrière-plan du hub
+  engine.config.mapType = 'random_pick';
+  engine.config.preset = 'random';
+  engine.startRound(Date.now() >>> 0);
   engine.phase = 'menu';
   Renderer.resizeCanvas();
 

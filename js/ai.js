@@ -165,16 +165,23 @@ const BombermanAI = (() => {
 
   function computeRevengeInput(engine, p) {
     const out = emptyInput();
-    const target = engine.players.find((pl) => pl.alive);
+    // Cherche le joueur vivant le plus proche pour une frappe précise
+    let target = null;
+    let bestD = Infinity;
+    for (const pl of engine.players) {
+      if (!pl.alive) continue;
+      const d = Math.hypot(pl.x - p.x, pl.y - p.y);
+      if (d < bestD) { bestD = d; target = pl; }
+    }
     if (!target) return out;
-    const minY = 0.5;
-    const maxY = engine.rows - 0.5;
-    if (p.y <= minY + 0.05 || p.y >= maxY - 0.05) {
-      if (Math.abs(target.x - p.x) > 0.6) out.dx = Math.sign(target.x - p.x);
-      else if (p.revengeCooldown <= 0) out.btnA = true;
-    } else {
-      if (Math.abs(target.y - p.y) > 0.6) out.dy = Math.sign(target.y - p.y);
-      else if (p.revengeCooldown <= 0) out.btnA = true;
+    const dx = target.x - p.x;
+    const dy = target.y - p.y;
+    if (bestD > 0.45) {
+      out.dx = dx / bestD;
+      out.dy = dy / bestD;
+    }
+    if (bestD < 1.1 && p.revengeCooldown <= 0) {
+      out.btnA = true;
     }
     return out;
   }

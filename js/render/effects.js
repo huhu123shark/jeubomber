@@ -1,103 +1,189 @@
 'use strict';
 
 // =========================================================================
-// EFFETS VISUELS CANVAS : BRÛLURES, LARGAGES, BOMBES LANCÉES, CONFETTIS
+// EFFETS VISUELS MODERNES & ÉPURÉS (DÉDUPLIQUÉS, LISIBLES, SANS BRUIT)
 // =========================================================================
 
 const RenderEffects = (() => {
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
   function drawScorches(ctx, T) {
     for (const sc of engine.scorches) {
       if (engine.grid[sc.ty] && engine.grid[sc.ty][sc.tx] !== TILE_EMPTY) continue;
-      const alpha = Math.min(0.45, (sc.life / sc.maxLife) * 0.48);
-      ctx.fillStyle = `rgba(15, 23, 42, ${alpha.toFixed(2)})`;
+      const alpha = Math.min(0.22, (sc.life / sc.maxLife) * 0.24);
+      ctx.fillStyle = `rgba(2, 6, 23, ${alpha.toFixed(2)})`;
       ctx.beginPath();
-      ctx.ellipse(sc.tx * T + T * 0.5, sc.ty * T + T * 0.52, T * 0.38, T * 0.32, 0, 0, Math.PI * 2);
+      ctx.ellipse(sc.tx * T + T * 0.5, sc.ty * T + T * 0.52, T * 0.34, T * 0.28, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  function drawBombRangeHint(ctx, b, T, tSec) {
-    const pulse = 0.24 + 0.14 * Math.sin(tSec * 26);
-    const cells = [{ tx: b.tx, ty: b.ty }];
-    for (const d of DIRS) {
-      for (let step = 1; step <= b.range; step++) {
-        const tx = b.tx + d.dx * step;
-        const ty = b.ty + d.dy * step;
-        if (tx < 0 || ty < 0 || tx >= engine.cols || ty >= engine.rows) break;
-        const cell = engine.grid[ty][tx];
-        if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
-        cells.push({ tx, ty });
-        if (cell === TILE_SOFT) break;
+  // Déduplique les cases menacées entre toutes les bombes pour éviter la bouillie rouge
+  function drawBombRangeHints(ctx, T, tSec) {
+    const dangerMap = new Map(); // "x,y" -> { x, y, urgency, isRevenge }
+    for (const b of engine.bombs) {
+      if (b.isRemote) {
+        // Pour les bombes télécommandées du joueur local, léger aperçu permanent très discret
+        if (b.ownerId !== engine.localPlayerId) continue;
+      } else if (b.fuse > 0.72) {
+        continue;
+      }
+      const urgency = b.isRemote ? 0.14 : Math.min(1, (0.72 - b.fuse) / 0.72);
+      const addCell = (tx, ty) => {
+        const key = `${tx},${ty}`;
+        const prev = dangerMap.get(key);
+        if (!prev || urgency > prev.urgency) {
+          dangerMap.set(key, { x: tx, y: ty, urgency, isRevenge: !!b.isRevenge, isRemote: !!b.isRemote });
+        }
+      };
+      addCell(b.tx, b.ty);
+      for (const d of DIRS) {
+        for (let step = 1; step <= b.range; step++) {
+          const tx = b.tx + d.dx * step;
+          const ty = b.ty + d.dy * step;
+          if (tx < 0 || ty < 0 || tx >= engine.cols || ty >= engine.rows) break;
+          const cell = engine.grid[ty][tx];
+          if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
+          addCell(tx, ty);
+          if (cell === TILE_SOFT) break;
+        }
       }
     }
-    ctx.fillStyle = `rgba(239, 68, 68, ${pulse.toFixed(2)})`;
-    ctx.strokeStyle = 'rgba(254, 202, 202, 0.55)';
-    ctx.lineWidth = 1.5;
-    for (const c of cells) {
-      ctx.fillRect(c.tx * T + 2, c.ty * T + 2, T - 4, T - 4);
-      ctx.strokeRect(c.tx * T + 2.5, c.ty * T + 2.5, T - 5, T - 5);
+
+    if (dangerMap.size === 0) return;
+    const pulse = 0.85 + 0.15 * Math.sin(tSec * 14);
+    for (const cell of dangerMap.values()) {
+      const px = cell.x * T;
+      const py = cell.y * T;
+      const pad = Math.max(2, T * 0.08);
+      const w = T - pad * 2;
+      if (cell.isRemote) {
+        ctx.fillStyle = 'rgba(163, 230, 53, 0.12)';
+        ctx.strokeStyle = 'rgba(163, 230, 53, 0.35)';
+      } else if (cell.isRevenge) {
+        const a = (0.14 + cell.urgency * 0.22) * pulse;
+        ctx.fillStyle = `rgba(56, 189, 248, ${a.toFixed(2)})`;
+        ctx.strokeStyle = `rgba(125, 211, 252, ${(a + 0.18).toFixed(2)})`;
+      } else {
+        const a = (0.12 + cell.urgency * 0.24) * pulse;
+        ctx.fillStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
+        ctx.strokeStyle = `rgba(251, 113, 133, ${(a + 0.14).toFixed(2)})`;
+      }
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, px + pad, py + pad, w, w, Math.max(3, T * 0.16));
+      ctx.fill();
+      ctx.stroke();
     }
   }
 
   function drawAirdrop(ctx, ad, T, tSec) {
     const px = ad.tx * T;
     const py = ad.ty * T;
+    const cx = px + T * 0.5;
+    const cyGround = py + T * 0.5;
     const prog = Math.max(0, Math.min(1, ad.progress));
-    const dropH = (1 - prog) * T * 3.8;
+    const dropH = (1 - prog * prog) * T * 3.4;
 
-    const pulse = 0.35 + 0.25 * Math.sin(tSec * 14);
-    ctx.strokeStyle = `rgba(251, 191, 36, ${pulse.toFixed(2)})`;
+    // Anneau cible fin et net
+    const ringR = T * (0.22 + (1 - prog) * 0.28);
+    ctx.strokeStyle = `rgba(251, 191, 36, ${(0.35 + 0.35 * prog).toFixed(2)})`;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(px + T * 0.5, py + T * 0.5, T * (0.28 + 0.16 * (1 - prog)), 0, Math.PI * 2);
+    ctx.arc(cx, cyGround, ringR, 0, Math.PI * 2);
     ctx.stroke();
 
-    const cy = py - dropH;
+    const boxSize = T * 0.62;
+    const by = cyGround - dropH;
+    // Ombre au sol
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cyGround + T * 0.12, T * (0.18 + 0.12 * prog), T * 0.08, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Caisse dorée moderne
     ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(px + T * 0.16, cy + T * 0.16, T * 0.68, T * 0.68);
-    ctx.strokeStyle = '#fef08a';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(px + T * 0.16, cy + T * 0.16, T * 0.68, T * 0.68);
-    ctx.fillStyle = '#78350f';
-    ctx.font = `900 ${Math.max(10, Math.floor(T * 0.45))}px sans-serif`;
+    roundRectPath(ctx, cx - boxSize / 2, by - boxSize / 2, boxSize, boxSize, T * 0.16);
+    ctx.fill();
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#451a03';
+    ctx.font = `900 ${Math.max(10, Math.floor(T * 0.38))}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('?', px + T * 0.5, cy + T * 0.52);
+    ctx.fillText('?', cx, by + 1);
 
-    if (prog < 0.92) {
-      ctx.fillStyle = 'rgba(254, 243, 199, 0.9)';
+    if (prog < 0.9) {
+      ctx.fillStyle = 'rgba(254, 249, 195, 0.85)';
       ctx.beginPath();
-      ctx.arc(px + T * 0.5, cy - T * 0.15, T * 0.42, Math.PI, 0);
+      ctx.arc(cx, by - boxSize * 0.58 + Math.sin(tSec * 8) * 1.5, T * 0.34, Math.PI, 0);
       ctx.fill();
     }
   }
 
+  // Bombe Fantôme en chute libre avec télégraphe ultra lisible
   function drawThrownBomb(ctx, tb, T) {
     const p = Math.max(0, Math.min(1, tb.progress));
-    const x = (tb.sx + (tb.tx + 0.5 - tb.sx) * p) * T;
-    const y = (tb.sy + (tb.ty + 0.5 - tb.sy) * p) * T;
-    const arc = Math.sin(p * Math.PI) * T * 1.6;
+    const tx = (tb.tx + 0.5) * T;
+    const ty = (tb.ty + 0.5) * T;
 
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    // Anneau télégraphe qui se resserre exactement sur la case d'impact
+    const outerR = T * (0.58 - 0.2 * p);
+    ctx.fillStyle = `rgba(56, 189, 248, ${(0.08 + p * 0.18).toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(x, y + T * 0.15, T * 0.26, T * 0.12, 0, 0, Math.PI * 2);
+    ctx.arc(tx, ty, T * 0.42, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#f97316';
+    ctx.strokeStyle = `rgba(125, 211, 252, ${(0.45 + p * 0.5).toFixed(2)})`;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(x, y - arc, T * 0.3, 0, Math.PI * 2);
+    ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Croix fine de prévisualisation d'impact (portée 2)
+    ctx.fillStyle = `rgba(56, 189, 248, ${(0.07 + p * 0.08).toFixed(2)})`;
+    for (const d of DIRS) {
+      for (let s = 1; s <= (tb.range || 2); s++) {
+        const cx = tb.tx + d.dx * s;
+        const cy = tb.ty + d.dy * s;
+        if (cx < 0 || cy < 0 || cx >= engine.cols || cy >= engine.rows) break;
+        const cell = engine.grid[cy][cx];
+        if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
+        roundRectPath(ctx, cx * T + T * 0.14, cy * T + T * 0.14, T * 0.72, T * 0.72, T * 0.14);
+        ctx.fill();
+        if (cell === TILE_SOFT) break;
+      }
+    }
+
+    // Orbe spectrale qui descend depuis le fantôme
+    const dropY = ty - (1 - p * p) * T * 2.8;
+    ctx.fillStyle = '#0ea5e9';
+    ctx.beginPath();
+    ctx.arc(tx, dropY, T * 0.24, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#fef08a';
+    ctx.strokeStyle = '#e0f2fe';
     ctx.lineWidth = 1.6;
     ctx.stroke();
   }
 
   function drawParticlesAndText(ctx, T) {
     for (const pt of engine.particles) {
-      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife) * 0.85;
       ctx.fillStyle = pt.color;
-      const s = pt.size * T;
-      ctx.fillRect(pt.x * T - s / 2, pt.y * T - s / 2, s, s);
+      const r = Math.max(1.5, pt.size * T * 0.55);
+      ctx.beginPath();
+      ctx.arc(pt.x * T, pt.y * T, r, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
 
@@ -107,23 +193,35 @@ const RenderEffects = (() => {
       ctx.translate(c.x * T, c.y * T);
       ctx.rotate(c.rot);
       ctx.fillStyle = c.color;
-      ctx.fillRect(-T * 0.12, -T * 0.06, T * 0.24, T * 0.12);
+      ctx.fillRect(-T * 0.1, -T * 0.05, T * 0.2, T * 0.1);
       ctx.restore();
     }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 ${Math.max(10, Math.floor(T * 0.42))}px sans-serif`;
+    const fontSize = Math.max(10, Math.floor(T * 0.34));
+    ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
     for (const ft of engine.floatingTexts) {
-      ctx.globalAlpha = Math.min(1, ft.life / 0.35);
+      const alpha = Math.min(1, ft.life / 0.3);
+      ctx.globalAlpha = alpha;
+      const fx = ft.x * T;
+      const fy = ft.y * T;
       ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-      ctx.strokeText(ft.text, ft.x * T, ft.y * T);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.82)';
+      ctx.strokeText(ft.text, fx, fy);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x * T, ft.y * T);
+      ctx.fillText(ft.text, fx, fy);
     }
     ctx.globalAlpha = 1;
   }
 
-  return { drawScorches, drawBombRangeHint, drawAirdrop, drawThrownBomb, drawParticlesAndText };
+  return {
+    roundRectPath,
+    drawScorches,
+    drawBombRangeHints,
+    drawAirdrop,
+    drawThrownBomb,
+    drawParticlesAndText
+  };
 })();

@@ -143,6 +143,10 @@ export class LobbyDirectory extends DurableObject {
       }
       const seqLabel = this.defaultSeq;
       this.defaultSeq++;
+      const mapPool = ['random_pick', 'classic', 'ice', 'random', 'open', 'cross'];
+      const presetPool = ['random', 'classic', 'chaos', 'express', 'tactical'];
+      const pickMap = mapPool[Math.floor(Math.random() * mapPool.length)];
+      const pickPreset = presetPool[Math.floor(Math.random() * presetPool.length)];
       this.rooms.set(code, {
         code,
         name: `Arène Publique #${seqLabel}`,
@@ -151,10 +155,10 @@ export class LobbyDirectory extends DurableObject {
         status: 'waiting',
         players: 0,
         maxPlayers: 32,
-        mapType: 'classic',
-        preset: 'classic',
+        mapType: pickMap,
+        preset: pickPreset,
         setsToWin: 3,
-        timeLimit: 120,
+        timeLimit: pickPreset === 'express' ? 35 : (pickPreset === 'chaos' ? 90 : 120),
         createdAt: now,
         updatedAt: now
       });
@@ -190,8 +194,8 @@ export class LobbyDirectory extends DurableObject {
       const status = body.status === 'playing' ? 'playing' : 'waiting';
       const now = Date.now();
 
-      const validMaps = ['classic', 'random', 'open', 'cross', 'ice'];
-      const validPresets = ['classic', 'chaos', 'express'];
+      const validMaps = ['random_pick', 'classic', 'random', 'open', 'cross', 'ice'];
+      const validPresets = ['random', 'classic', 'chaos', 'express', 'tactical'];
 
       const room = {
         code,
@@ -201,8 +205,8 @@ export class LobbyDirectory extends DurableObject {
         status,
         players: Math.max(0, Math.min(32, Number(body.players) | 0)),
         maxPlayers: Math.max(2, Math.min(32, Number(body.maxPlayers) || (existing && existing.maxPlayers) || 32)),
-        mapType: validMaps.includes(body.mapType) ? body.mapType : (existing ? existing.mapType : 'classic'),
-        preset: validPresets.includes(body.preset) ? body.preset : (existing ? existing.preset : 'classic'),
+        mapType: validMaps.includes(body.mapType) ? body.mapType : (existing ? existing.mapType : 'random_pick'),
+        preset: validPresets.includes(body.preset) ? body.preset : (existing ? existing.preset : 'random'),
         setsToWin: Math.max(1, Math.min(5, Number(body.setsToWin) || 3)),
         timeLimit: Math.max(20, Math.min(300, Number(body.timeLimit) || 120)),
         createdAt: existing ? existing.createdAt : now,

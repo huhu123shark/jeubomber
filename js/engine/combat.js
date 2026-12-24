@@ -17,7 +17,8 @@ const Combat = (() => {
     }
 
     const isRemote = !!p.hasRemote;
-    const fuseDur = isRemote ? 8.0 : 2.4;
+    const baseFuse = eng.roundMutator === 'quick_fuse' ? 1.65 : 2.35;
+    const fuseDur = isRemote ? 8.0 : baseFuse;
     const bomb = {
       id: eng.nextBombId++,
       ownerId: p.id,
@@ -51,21 +52,29 @@ const Combat = (() => {
   }
 
   function throwRevengeBomb(eng, p) {
-    const face = DIRS[p.dir] || DIRS[1];
-    let tx = Math.max(1, Math.min(eng.cols - 2, Math.floor(p.x) + face.dx * 3));
-    let ty = Math.max(1, Math.min(eng.rows - 2, Math.floor(p.y) + face.dy * 3));
-    if (eng.grid[ty][tx] !== TILE_EMPTY) {
+    // Trouver la case libre la plus proche sous le fantôme (rayon 1 si sur un bloc)
+    const cx = Math.max(1, Math.min(eng.cols - 2, Math.floor(p.x)));
+    const cy = Math.max(1, Math.min(eng.rows - 2, Math.floor(p.y)));
+    let tx = cx;
+    let ty = cy;
+    const isValid = (x, y) => x >= 1 && y >= 1 && x <= eng.cols - 2 && y <= eng.rows - 2 && eng.grid[y][x] === TILE_EMPTY && !eng.getBombAt(x, y);
+
+    if (!isValid(tx, ty)) {
       let found = false;
-      for (let dist = 1; dist <= 4 && !found; dist++) {
-        const cx = Math.max(1, Math.min(eng.cols - 2, Math.floor(p.x) + face.dx * dist));
-        const cy = Math.max(1, Math.min(eng.rows - 2, Math.floor(p.y) + face.dy * dist));
-        if (eng.grid[cy][cx] === TILE_EMPTY && !eng.getBombAt(cx, cy)) {
-          tx = cx; ty = cy; found = true;
+      for (let r = 1; r <= 2 && !found; r++) {
+        for (let dy = -r; dy <= r && !found; dy++) {
+          for (let dx = -r; dx <= r && !found; dx++) {
+            if (isValid(cx + dx, cy + dy)) {
+              tx = cx + dx; ty = cy + dy; found = true;
+            }
+          }
         }
       }
       if (!found) return;
     }
-    p.revengeCooldown = 2.2;
+
+    p.revengeMaxCd = 2.6;
+    p.revengeCooldown = p.revengeMaxCd;
     eng.thrownBombs.push({
       id: eng.nextBombId++,
       ownerId: p.id,
@@ -79,7 +88,7 @@ const Combat = (() => {
   function updateThrownBombs(eng, dt) {
     for (let i = eng.thrownBombs.length - 1; i >= 0; i--) {
       const tb = eng.thrownBombs[i];
-      tb.progress += dt / 0.45;
+      tb.progress += dt / 0.62;
       if (tb.progress >= 1) {
         eng.thrownBombs.splice(i, 1);
         if (eng.grid[tb.ty][tb.tx] === TILE_EMPTY && !eng.getBombAt(tb.tx, tb.ty)) {
@@ -90,7 +99,7 @@ const Combat = (() => {
           eng.bombs.push({
             id: tb.id, ownerId: tb.ownerId, tx: tb.tx, ty: tb.ty,
             x: tb.tx + 0.5, y: tb.ty + 0.5,
-            fuse: 1.55, maxFuse: 1.55, range: tb.range,
+            fuse: 1.05, maxFuse: 1.05, range: tb.range,
             isRemote: false, isRevenge: true,
             passThroughPlayers: passSet
           });
@@ -121,11 +130,11 @@ const Combat = (() => {
     sfx.playExplode(isNuke);
 
     if (isNuke) {
-      eng.triggerImpact(0.055, 0.5, 6.0);
-      eng.pushKillFeed('☢️ EXPLOSION NUCLÉAIRE !', '#facc15');
+      eng.triggerImpact(0.035, 0.14, 4.5);
+      eng.pushKillFeed('☢️ NUKE !', '#facc15');
     } else {
-      eng.shakeTimer = Math.max(eng.shakeTimer, 0.12);
-      eng.shakeAmp = Math.max(eng.shakeAmp, 2.5);
+      eng.shakeTimer = Math.max(eng.shakeTimer, 0.09);
+      eng.shakeAmp = Math.max(eng.shakeAmp, 1.8);
     }
 
     const blastCells = [{ tx: bomb.tx, ty: bomb.ty, dirX: 0, dirY: 0, isCenter: true }];
@@ -304,26 +313,28 @@ const Combat = (() => {
         killer.alive = true;
         killer.x = Math.floor(victim.x) + 0.5;
         killer.y = Math.floor(victim.y) + 0.5;
-        killer.invulnTimer = 1.6;
-        killer.maxBombs = Math.max(1, eng.config.startBombs || 1);
-        killer.fire = Math.max(1, eng.config.startRange || 1);
-        killer.speedLevel = Math.max(1, eng.config.startSpeed || 1);
+        killer.invulnTimer = 2.0;
+        killer.shield = true;
+        killer.maxBombs = Math.min(BM.MAX_BOMBS, Math.max(2, (eng.roundStartBombs || 1) + 1));
+        killer.fire = Math.max(2, (eng.roundStartRange || 1) + 1);
+        killer.speedLevel = Math.min(BM.MAX_SPEED, Math.max(2, (eng.roundStartSpeed || 1) + 1));
         eng.ensureStat(killer.id).revengeKills++;
-        eng.showBanner('👻 VENGEANCE !', `${killer.name} revient dans l'arène !`, 1.5);
-        eng.pushKillFeed(`👻 ${killer.name} revient grâce à sa vengeance !`, '#f97316');
+        eng.spawnBurst(killer.x, killer.y, '#38bdf8', 18);
+        eng.showBanner('RÉSURRECTION !', `${killer.name} revient équipé`, 1.4);
+        eng.pushKillFeed(`👻 ${killer.name} ressuscite !`, '#38bdf8');
       }
     } else {
-      eng.pushKillFeed(`🪨 ${victim.name} écrasé par la mort subite`, '#94a3b8');
+      eng.pushKillFeed(`🪨 ${victim.name} écrasé`, '#94a3b8');
     }
 
     sfx.playDeath();
-    eng.triggerImpact(0.045, 0.35, 4.0);
-    eng.spawnBurst(victim.x, victim.y, PLAYER_PALETTES[victim.colorIndex].body, 22);
-    eng.addFloatingText(victim.x, victim.y - 0.45, 'K.O. !', '#ef4444');
+    eng.triggerImpact(0.03, 0.12, 3.0);
+    eng.spawnBurst(victim.x, victim.y, PLAYER_PALETTES[victim.colorIndex].body, 14);
+    eng.addFloatingText(victim.x, victim.y - 0.45, 'K.O.', '#fb7185');
     eng.emitEvent('player_killed', { victimId: victim.id, killerId });
 
     const aliveLeft = eng.players.filter((pl) => pl.alive).length;
-    if (eng.config.enableRevenge && !eng.hurryTriggered && aliveLeft >= 2) {
+    if (eng.config.enableRevenge && !eng.hurryTriggered && aliveLeft >= 2 && !victim.revengeUsed) {
       PlayerPhysics.enterRevengeMode(eng, victim);
     }
   }
@@ -392,7 +403,7 @@ const Combat = (() => {
     }
     eng.airdropTimer -= dt;
     if (eng.airdropTimer <= 0) {
-      eng.airdropTimer = 22;
+      eng.airdropTimer = eng.roundMutator === 'loot_rain' ? 9.5 : 20;
       spawnCenterAirdrop(eng);
     }
   }

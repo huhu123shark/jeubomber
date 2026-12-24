@@ -9,20 +9,29 @@ class BombermanEngine {
     this.config = {
       playerCount: 4,
       setsToWin: 3,
-      timeLimit: 120,
+      timeLimit: 105,
       aiDifficulty: 'normal',
-      randomPositions: false,
-      mapType: 'classic',
+      randomPositions: true,
+      mapType: 'random_pick',
       chainMode: 'all',
-      preset: 'classic',
+      preset: 'random',
       startBombs: 1,
-      startRange: 1,
+      startRange: 2,
       startSpeed: 1,
       enableSkulls: true,
       enableRevenge: true,
       enableAirdrops: true,
+      enableMutators: true,
       seed: Date.now() >>> 0
     };
+
+    // Valeurs tirées aléatoirement pour la manche en cours
+    this.effectiveMap = 'classic';
+    this.effectivePreset = 'classic';
+    this.roundMutator = 'none';
+    this.roundStartBombs = 1;
+    this.roundStartRange = 1;
+    this.roundStartSpeed = 1;
 
     this.networkMode = false;
     this.isHost = true;
@@ -108,33 +117,33 @@ class BombermanEngine {
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['kf', text, color]);
     }
-    this.killFeed.unshift({ id: this.nextFeedId++, text, color, timer: 4.5, maxTimer: 4.5 });
-    if (this.killFeed.length > 4) this.killFeed.length = 4;
+    this.killFeed.unshift({ id: this.nextFeedId++, text, color, timer: 3.6, maxTimer: 3.6 });
+    if (this.killFeed.length > 3) this.killFeed.length = 3;
   }
 
   triggerEmote(playerId, emoji, fromRemote = false) {
     const p = this.players.find((pl) => pl.id === playerId);
     if (!p) return;
     p.emote = emoji;
-    p.emoteTimer = 2.3;
+    p.emoteTimer = 2.0;
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['em', playerId, emoji]);
     }
   }
 
-  triggerImpact(hitstop = 0.045, flash = 0.45, shakeAmp = 4.5, fromRemote = false) {
-    this.hitstopTimer = Math.max(this.hitstopTimer, hitstop);
-    this.flashAlpha = Math.max(this.flashAlpha, flash);
-    this.shakeTimer = Math.max(this.shakeTimer, 0.18);
-    this.shakeAmp = Math.max(this.shakeAmp, shakeAmp);
+  triggerImpact(hitstop = 0.03, flash = 0.12, shakeAmp = 3.0, fromRemote = false) {
+    this.hitstopTimer = Math.max(this.hitstopTimer, Math.min(0.05, hitstop));
+    this.flashAlpha = Math.max(this.flashAlpha, Math.min(0.16, flash));
+    this.shakeTimer = Math.max(this.shakeTimer, 0.14);
+    this.shakeAmp = Math.max(this.shakeAmp, Math.min(4.5, shakeAmp));
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['imp', +hitstop.toFixed(3), +flash.toFixed(2), +shakeAmp.toFixed(1)]);
     }
   }
 
   configureMatch(opts = {}) {
-    const presetKey = opts.preset || this.config.preset || 'classic';
-    const presetDef = GAME_PRESETS[presetKey] || GAME_PRESETS.classic;
+    const presetKey = opts.preset || this.config.preset || 'random';
+    const presetDef = GAME_PRESETS[presetKey] || GAME_PRESETS.random;
     Object.assign(this.config, {
       startBombs: presetDef.startBombs,
       startRange: presetDef.startRange,
@@ -154,11 +163,29 @@ class BombermanEngine {
     this.rng = createRNG(seed);
     this.tick = 0;
     this.phase = startInCountdown ? 'countdown' : 'intro';
-    this.phaseTimer = 1.65;
-    this.timeRemaining = this.config.timeLimit;
+    this.phaseTimer = 1.75;
+
+    // Résoudre le mode, la carte et le mutateur de manche (aléatoire ou fixe)
+    const count = this.roster ? this.roster.length : this.config.playerCount;
+    this.effectivePreset = this.config.preset === 'random'
+      ? rollRandomPreset(this.rng)
+      : (GAME_PRESETS[this.config.preset] ? this.config.preset : 'classic');
+    const presetDef = GAME_PRESETS[this.effectivePreset] || GAME_PRESETS.classic;
+
+    this.effectiveMap = this.config.mapType === 'random_pick'
+      ? rollRandomMap(this.rng)
+      : (REAL_MAP_KEYS.includes(this.config.mapType) ? this.config.mapType : 'classic');
+
+    const wantMutator = this.config.enableMutators !== false && (this.config.preset === 'random' || this.config.enableMutators === true);
+    this.roundMutator = wantMutator ? rollRandomMutator(this.rng, this.effectiveMap) : 'none';
+    const mutDef = MUTATOR_DEFS[this.roundMutator] || MUTATOR_DEFS.none;
+
+    const roundTime = this.config.preset === 'random' ? presetDef.timeLimit : this.config.timeLimit;
+    this.roundTimeLimit = Math.max(30, roundTime);
+    this.timeRemaining = this.roundTimeLimit;
     this.hurryTriggered = false;
     this.suddenDeathTimer = 0;
-    this.airdropTimer = this.config.timeLimit <= 45 ? 10 : 20;
+    this.airdropTimer = this.roundMutator === 'loot_rain' ? 7 : (this.timeRemaining <= 45 ? 10 : 18);
     this.winDelayTimer = 0;
     this.lastDeathTick = -1;
     this.lastDeathCandidates = [];
@@ -181,19 +208,27 @@ class BombermanEngine {
     this.nextBombId = 1;
     this.nextItemId = 1;
 
-    const count = this.roster ? this.roster.length : this.config.playerCount;
     const size = MapGen.getMapSize(count);
     this.cols = size.cols;
     this.rows = size.rows;
 
-    const arena = MapGen.generateArena(this.cols, this.rows, count, this.config, this.rng);
+    const arena = MapGen.generateArena(this.cols, this.rows, count, this.config, this.rng, this.effectiveMap, this.roundMutator);
     this.grid = arena.grid;
     this.hiddenItems = arena.hiddenItems;
     this.suddenDeathQueue = arena.suddenDeathQueue;
 
-    const startBombs = Math.max(1, Math.min(BM.MAX_BOMBS, this.config.startBombs || 1));
-    const startRange = Math.max(1, this.config.startRange || 1);
-    const startSpeed = Math.max(1, Math.min(BM.MAX_SPEED, this.config.startSpeed || 1));
+    const baseBombs = this.config.preset === 'random' ? presetDef.startBombs : (this.config.startBombs || presetDef.startBombs || 1);
+    const baseRange = this.config.preset === 'random' ? presetDef.startRange : (this.config.startRange || presetDef.startRange || 1);
+    const baseSpeed = this.config.preset === 'random' ? presetDef.startSpeed : (this.config.startSpeed || presetDef.startSpeed || 1);
+
+    const startBombs = Math.max(1, Math.min(BM.MAX_BOMBS, baseBombs + (this.roundMutator === 'extra_bombs' ? 2 : 0)));
+    const startRange = Math.max(1, Math.min(BM.MAX_RANGE, baseRange + (this.roundMutator === 'long_blast' ? 2 : 0)));
+    const startSpeed = Math.max(1, Math.min(BM.MAX_SPEED, baseSpeed + (this.roundMutator === 'hyper_speed' ? 1 : 0)));
+    const startShield = !!(presetDef.startShield || this.roundMutator === 'shield_start');
+
+    this.roundStartBombs = startBombs;
+    this.roundStartRange = startRange;
+    this.roundStartSpeed = startSpeed;
 
     this.players = [];
     for (let i = 0; i < count; i++) {
@@ -212,10 +247,10 @@ class BombermanEngine {
         colorIndex, isBot, isRemote, disconnected,
         x: sp.x + 0.5, y: sp.y + 0.5, targetX: sp.x + 0.5, targetY: sp.y + 0.5,
         dir: sp.y < this.rows / 2 ? 1 : 0,
-        alive: !disconnected, revenge: false, revengeCooldown: 0,
+        alive: !disconnected, revenge: false, revengeUsed: false, revengeCooldown: 0, revengeMaxCd: 2.6,
         invulnTimer: 0, stunTimer: 0, animTime: 0, moving: false,
         maxBombs: startBombs, fire: startRange, speedLevel: startSpeed,
-        shield: false, hasRemote: false,
+        shield: startShield, hasRemote: false,
         curse: null, curseTimer: 0, curseTransferCd: 0,
         iceVx: 0, iceVy: 0, iceSlide: 0,
         emote: '', emoteTimer: 0,
@@ -224,9 +259,13 @@ class BombermanEngine {
       });
     }
 
-    if (!startInCountdown) this.showBanner(`MANCHE ${this.roundNumber}`, 'PRÊT...', 1.5);
+    const mapLbl = (MAP_DEFS[this.effectiveMap] || MAP_DEFS.classic).label;
+    const sub = this.roundMutator !== 'none'
+      ? `${mapLbl} • ${mutDef.icon} ${mutDef.label}`
+      : `${mapLbl} • ${presetDef.label}`;
+    if (!startInCountdown) this.showBanner(`MANCHE ${this.roundNumber}`, sub, 1.65);
     else this.bannerTimer = 0;
-    this.emitEvent('round_start', { round: this.roundNumber, seed });
+    this.emitEvent('round_start', { round: this.roundNumber, seed, map: this.effectiveMap, mutator: this.roundMutator });
   }
 
   setRemoteInput(playerId, packet) {
@@ -353,7 +392,8 @@ class BombermanEngine {
     }
 
     this.timeRemaining = Math.max(0, this.timeRemaining - FIXED_DT);
-    const hurryThreshold = Math.min(45, this.config.timeLimit * 0.4);
+    const totalT = this.roundTimeLimit || this.config.timeLimit || 120;
+    const hurryThreshold = Math.min(35, totalT * 0.35);
     if (!this.hurryTriggered && this.timeRemaining <= hurryThreshold) {
       this.hurryTriggered = true;
       sfx.playHurry();
@@ -440,10 +480,11 @@ class BombermanEngine {
       else { p.x += (p.targetX - p.x) * lerp; p.y += (p.targetY - p.y) * lerp; }
       if (p.moving) p.animTime += dt * (this.getPlayerSpeed(p) * 2.1);
       if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+      if (p.revenge && p.revengeCooldown > 0) p.revengeCooldown = Math.max(0, p.revengeCooldown - dt);
     }
 
     for (const b of this.bombs) b.fuse = Math.max(0.05, b.fuse - dt);
-    for (const tb of this.thrownBombs) tb.progress = Math.min(1, tb.progress + dt / 0.45);
+    for (const tb of this.thrownBombs) tb.progress = Math.min(1, tb.progress + dt / 0.62);
     for (const ad of this.airdrops) ad.progress = Math.min(1, ad.progress + dt / 1.1);
     for (let i = this.flames.length - 1; i >= 0; i--) {
       this.flames[i].timer -= dt;
@@ -481,8 +522,8 @@ class BombermanEngine {
   addScorch(tx, ty) {
     const existing = this.scorches.find((s) => s.tx === tx && s.ty === ty);
     if (existing) { existing.life = existing.maxLife; return; }
-    this.scorches.push({ tx, ty, life: 14, maxLife: 14 });
-    if (this.scorches.length > 90) this.scorches.shift();
+    this.scorches.push({ tx, ty, life: 4.5, maxLife: 4.5 });
+    if (this.scorches.length > 40) this.scorches.shift();
   }
 
   updateScorches(dt) {
@@ -503,12 +544,14 @@ class BombermanEngine {
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['fx', +x.toFixed(2), +y.toFixed(2), color, count]);
     }
-    for (let i = 0; i < count; i++) {
+    const maxCount = Math.min(count, 14);
+    for (let i = 0; i < maxCount; i++) {
+      if (this.particles.length >= 120) this.particles.shift();
       const ang = this.rng() * Math.PI * 2;
-      const spd = 1.2 + this.rng() * 3.8;
+      const spd = 1.2 + this.rng() * 3.4;
       this.particles.push({
         x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
-        color, size: 0.12 + this.rng() * 0.14, life: 0.25 + this.rng() * 0.28, maxLife: 0.53
+        color, size: 0.1 + this.rng() * 0.1, life: 0.22 + this.rng() * 0.22, maxLife: 0.44
       });
     }
   }
@@ -556,7 +599,8 @@ class BombermanEngine {
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['ft', +x.toFixed(2), +y.toFixed(2), text, color]);
     }
-    this.floatingTexts.push({ x, y, text, color, life: 1.15, maxLife: 1.15 });
+    if (this.floatingTexts.length >= 8) this.floatingTexts.shift();
+    this.floatingTexts.push({ x, y, text, color, life: 0.85, maxLife: 0.85 });
   }
 
   updateFloatingTexts(dt) {
@@ -593,6 +637,7 @@ class BombermanEngine {
     return {
       type: 'st', t: this.tick, ph: this.phase, pt: +this.phaseTimer.toFixed(2),
       rn: this.roundNumber, tr: +this.timeRemaining.toFixed(2), hu: this.hurryTriggered ? 1 : 0,
+      em: this.effectiveMap, mu: this.roundMutator, ep: this.effectivePreset,
       sc: this.scores, rw: this.roundWinnerId,
       bt: this.bannerTimer > 0 ? this.bannerText : '', bs: this.bannerTimer > 0 ? this.bannerSub : '',
       bm: +this.bannerTimer.toFixed(2), sh: this.shakeTimer > 0 ? +this.shakeAmp.toFixed(1) : 0,
@@ -603,7 +648,7 @@ class BombermanEngine {
         p.alive ? 1 : 0, +p.invulnTimer.toFixed(2), +p.stunTimer.toFixed(2),
         p.moving ? 1 : 0, p.maxBombs, p.fire, p.disconnected ? 1 : 0,
         p.speedLevel || 1, p.shield ? 1 : 0, p.hasRemote ? 1 : 0,
-        p.curse || '', +p.curseTimer.toFixed(1), p.revenge ? 1 : 0
+        p.curse || '', +p.curseTimer.toFixed(1), p.revenge ? 1 : 0, +(p.revengeCooldown || 0).toFixed(2)
       ]),
       bo: this.bombs.map((b) => [
         b.id, b.ownerId, b.tx, b.ty, +b.x.toFixed(2), +b.y.toFixed(2),
@@ -625,6 +670,9 @@ class BombermanEngine {
     this.roundNumber = snap.rn | 0 || 1;
     this.timeRemaining = Number(snap.tr) || 0;
     this.hurryTriggered = !!snap.hu;
+    if (typeof snap.em === 'string') this.effectiveMap = snap.em;
+    if (typeof snap.mu === 'string') this.roundMutator = snap.mu;
+    if (typeof snap.ep === 'string') this.effectivePreset = snap.ep;
     this.roundWinnerId = snap.rw !== undefined ? snap.rw : null;
     if (Array.isArray(snap.sc)) this.scores = snap.sc.slice();
 
@@ -667,6 +715,7 @@ class BombermanEngine {
         p.moving = !!arr[8]; p.maxBombs = arr[9]; p.fire = arr[10]; p.disconnected = !!arr[11];
         p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.hasRemote = !!arr[14];
         p.curse = arr[15] || null; p.curseTimer = arr[16] || 0; p.revenge = !!arr[17];
+        p.revengeCooldown = arr[18] || 0; p.revengeMaxCd = 2.6;
       }
     }
     if (Array.isArray(snap.fl)) {
