@@ -1,7 +1,7 @@
 'use strict';
 
 // =========================================================================
-// CONFIGURATION & CONSTANTES BOMBERMAN — BATAILLE ARCADE
+// CONFIGURATION & CONSTANTES — JEUBOMBER
 // =========================================================================
 
 const BM = {
@@ -19,7 +19,6 @@ const TILE_HARD = 1;
 const TILE_SOFT = 2;
 const TILE_PRESSURE = 3;
 
-// Palette des joueurs (cyclique au-delà de 8 joueurs)
 const PLAYER_PALETTES = [
   { name: 'Blanc',  body: '#f8fafc', shade: '#cbd5e1', visor: '#fde68a', belt: '#1e293b', gem: '#ef4444' },
   { name: 'Noir',   body: '#334155', shade: '#0f172a', visor: '#fde68a', belt: '#94a3b8', gem: '#f97316' },
@@ -31,14 +30,13 @@ const PLAYER_PALETTES = [
   { name: 'Cyan',   body: '#06b6d4', shade: '#0e7490', visor: '#fde68a', belt: '#1e293b', gem: '#fde047' }
 ];
 
-// Bonus & Malédiction
 const ITEM_DEFS = {
-  bomb_up:  { label: 'Bombe +',      short: 'B+', desc: '+1 bombe posable en même temps.', category: 'stat' },
-  range_up: { label: 'Portée +',     short: 'F+', desc: '+1 case de portée pour les explosions.', category: 'stat' },
-  speed_up: { label: 'Vitesse +',    short: 'V+', desc: 'Déplacement plus rapide (cumulable jusqu\'au niv. 6).', category: 'stat' },
-  shield:   { label: 'Bouclier',     short: '🛡️', desc: 'Encaisse 1 explosion puis octroie 1,1 s d\'invulnérabilité.', category: 'special' },
-  remote:   { label: 'Détonateur',   short: '⚡', desc: 'Tes bombes attendent ton signal (E / K / bouton ⚡) ou explosent après 8 s.', category: 'special' },
-  skull:    { label: 'Malédiction',  short: '💀', desc: 'Malus temporaire (9 s) contagieux : touche un adversaire pour lui refiler !', category: 'curse' }
+  bomb_up:  { label: 'Bombe +',     short: '💣', desc: '+1 bombe posable en même temps.', category: 'stat' },
+  range_up: { label: 'Portée +',    short: '🔥', desc: '+1 case de portée pour les explosions.', category: 'stat' },
+  speed_up: { label: 'Vitesse +',   short: '👟', desc: 'Déplacement plus rapide (jusqu\'au niv. 6).', category: 'stat' },
+  shield:   { label: 'Bouclier',    short: '🛡️', desc: 'Encaisse 1 explosion + 1,1 s d\'invulnérabilité.', category: 'special' },
+  remote:   { label: 'Détonateur',  short: '⚡', desc: 'Fais exploser tes bombes à distance (E / K / bouton ⚡).', category: 'special' },
+  skull:    { label: 'Malédiction', short: '💀', desc: 'Malus contagieux (9 s) : touche un adversaire pour lui refiler !', category: 'curse' }
 };
 
 const CURSE_DEFS = {
@@ -48,15 +46,21 @@ const CURSE_DEFS = {
   invert: { label: 'Contrôles inversés',  icon: '🔄' },
   micro:  { label: 'Mini-portée (1)',     icon: '🤏' }
 };
-
 const CURSE_KEYS = Object.keys(CURSE_DEFS);
 
-const EMOTES = ['😂', '😱', '🔥', '💀'];
+const MAP_DEFS = {
+  classic: { label: 'Classique',   icon: '🧱', desc: 'Piliers réguliers façon Bomberman arcade.' },
+  ice:     { label: 'Patinoire',   icon: '❄️', desc: 'Sol glacé glissant avec légère inertie.' },
+  random:  { label: 'Aléatoire',   icon: '🎲', desc: 'Blocs indestructibles placés au hasard.' },
+  open:    { label: 'Ouverte',     icon: '🏟️', desc: 'Peu de piliers, action ultra rapide.' },
+  cross:   { label: 'Forteresse',  icon: '🏰', desc: 'Croix centrale protégée + coins ouverts.' }
+};
 
-// Préréglages de modes rapides
 const GAME_PRESETS = {
   classic: {
     label: 'Classique',
+    icon: '⚔️',
+    desc: 'Équilibré (1 bombe, portée 1, 2 min)',
     timeLimit: 120,
     startBombs: 1,
     startRange: 1,
@@ -68,6 +72,8 @@ const GAME_PRESETS = {
   },
   chaos: {
     label: 'Chaos Total',
+    icon: '💥',
+    desc: '4 bombes, portée 5, vitesse 2 dès le départ',
     timeLimit: 90,
     startBombs: 4,
     startRange: 5,
@@ -79,6 +85,8 @@ const GAME_PRESETS = {
   },
   express: {
     label: 'Mort Subite Express',
+    icon: '⚡',
+    desc: '30 s avant la fermeture totale, rythme éclair',
     timeLimit: 30,
     startBombs: 2,
     startRange: 2,
@@ -89,6 +97,8 @@ const GAME_PRESETS = {
     chainMode: 'all'
   }
 };
+
+const EMOTES = ['😂', '😱', '🔥', '💀'];
 
 const DIRS = [
   { dx: 0, dy: -1, name: 'up' },
@@ -108,11 +118,5 @@ function createRNG(seed) {
 }
 
 function emptyInput() {
-  return {
-    dx: 0,
-    dy: 0,
-    lastAxis: 'x',
-    btnA: false,
-    btnB: false
-  };
+  return { dx: 0, dy: 0, lastAxis: 'x', btnA: false, btnB: false };
 }

@@ -1,47 +1,22 @@
 'use strict';
 
 // =========================================================================
-// POINT D'ENTRÉE, API MULTIJOUEUR EXTERNE & BOUCLE FIXE 60 HZ
+// POINT D'ENTRÉE & BOUCLE FIXE 60 HZ — JEUBOMBER
 // =========================================================================
-
-window.BombermanMultiplayerAPI = {
-  setNetworkMode(enabled, localPlayerId = 0) {
-    engine.networkMode = !!enabled;
-    engine.localPlayerId = localPlayerId;
-  },
-  configureMatch(config) {
-    UI.hideAllModals();
-    engine.configureMatch(config);
-    Renderer.resizeCanvas();
-  },
-  onLocalInput(callback) {
-    if (typeof callback === 'function') engine.inputListeners.push(callback);
-  },
-  applyRemoteInput(playerId, inputPacket) {
-    engine.setRemoteInput(playerId, inputPacket);
-  },
-  exportSnapshot() { return engine.exportSnapshot(); },
-  importSnapshot(snapshot) { engine.importSnapshot(snapshot); },
-  onGameEvent(callback) {
-    if (typeof callback === 'function') engine.eventListeners.push(callback);
-  },
-  getTick() { return engine.tick; },
-  getLocalPlayerId() { return engine.localPlayerId; }
-};
 
 (function main() {
   InputController.initControls();
-  UI.initBindings();
+  Menus.initBindings();
 
   engine.onMatchEnd = (winnerIdx) => {
     if (engine.networkMode && Multi.isActive()) {
       Multi.onHostMatchEnd(winnerIdx);
     } else {
-      UI.showSoloResultModal(winnerIdx);
+      HUD.showSoloResultModal(winnerIdx);
     }
   };
 
-  // Aperçu de l'arène derrière le menu d'accueil
+  // Aperçu de l'arène en arrière-plan du hub
   engine.startRound(20050519);
   engine.phase = 'menu';
   Renderer.resizeCanvas();
@@ -72,12 +47,11 @@ window.BombermanMultiplayerAPI = {
           Multi.onHostTick();
         }
       }
-
       accumulator -= FIXED_DT;
     }
 
     Renderer.renderGame(nowMs);
-    UI.updateHUD(nowMs);
+    HUD.updateHUD(nowMs);
     requestAnimationFrame(mainLoop);
   }
 

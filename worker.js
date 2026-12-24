@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 
 // Worker autonome de JeuBomber :
 // - Sert les fichiers statiques du jeu via le binding ASSETS
-// - Relaie le multijoueur (WebSocket) via un Durable Object par salle
+// - Relaie le multijoueur (WebSocket) via GameRoom (un Durable Object par salle)
+// - Gère l'annuaire des parties publiques + la salle publique 32j par défaut via LobbyDirectory
 const ROOM_ROUTE_RE = /^\/api\/bomberman\/room\/([A-Z0-9]{4,8})$/;
 const MAX_GUEST_MSG_BYTES = 16384;
 const MAX_HOST_MSG_BYTES = 65536;
@@ -18,7 +19,17 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return Response.json({ ok: true, game: 'bomberman' });
+      return Response.json({ ok: true, game: 'bomberman', publicLobby: true });
+    }
+
+    // Annuaire des parties publiques
+    if (url.pathname.startsWith('/api/bomberman/public')) {
+      if (!env.LOBBY_DIRECTORY) {
+        return Response.json({ rooms: [], fallback: true });
+      }
+      const id = env.LOBBY_DIRECTORY.idFromName('global');
+      const stub = env.LOBBY_DIRECTORY.get(id);
+      return stub.fetch(request);
     }
 
     const match = ROOM_ROUTE_RE.exec(url.pathname);
@@ -47,6 +58,192 @@ export default {
   }
 };
 
+// =========================================================================
+// DURABLE OBJECT : ANNUAIRE DES PARTIES PUBLIQUES (LobbyDirectory)
+// - Maintient en permanence 1 salle publique par défaut (32 joueurs max).
+// - Dès qu'une salle par défaut passe en statut 'playing', une nouvelle est créée.
+// - Expose aussi toutes les parties publiques en attente ou en cours.
+// =========================================================================
+export class LobbyDirectory extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.rooms = new Map();
+    this.defaultSeq = 1;
+    this.loaded = false;
+  }
+
+  async _ensureLoaded() {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      const saved = await this.ctx.storage.get('directory_v1');
+      if (saved && typeof saved === 'object') {
+        this.defaultSeq = Number(saved.defaultSeq) || 1;
+        if (Array.isArray(saved.rooms)) {
+          for (const r of saved.rooms) {
+            if (r && r.code) this.rooms.set(r.code, r);
+          }
+        }
+      }
+    } catch (e) {}
+    this._pruneAndEnsureDefault();
+  }
+
+  async _persist() {
+    try {
+      await this.ctx.storage.put('directory_v1', {
+        defaultSeq: this.defaultSeq,
+        rooms: Array.from(this.rooms.values())
+      });
+    } catch (e) {}
+  }
+
+  _makeDefaultCode(seq) {
+    const num = String(seq % 1000).padStart(3, '0');
+    return `PUB${num}`;
+  }
+
+  _pruneAndEnsureDefault() {
+    const now = Date.now();
+    // Nettoyer les salles personnalisées inactives (> 30s) ou les parties par défaut finies/inactives
+    for (const [code, r] of this.rooms.entries()) {
+      const age = now - (r.updatedAt || 0);
+      if (r.isDefault && r.status === 'waiting' && (r.players || 0) === 0) {
+        // La salle publique par défaut vide reste toujours ouverte
+        continue;
+      }
+      if (r.status === 'playing' && age > 35000) {
+        this.rooms.delete(code);
+      } else if (r.status === 'waiting' && age > 30000) {
+        if (r.isDefault) {
+          // Réinitialiser la salle par défaut si son hôte a disparu sans prévenir
+          r.players = 0;
+          r.hostName = 'Serveur';
+          r.updatedAt = now;
+        } else {
+          this.rooms.delete(code);
+        }
+      }
+    }
+
+    // Vérifier qu'il existe toujours AU MOINS UNE salle par défaut en statut 'waiting'
+    let hasOpenDefault = false;
+    for (const r of this.rooms.values()) {
+      if (r.isDefault && r.status === 'waiting' && (r.players || 0) < (r.maxPlayers || 32)) {
+        hasOpenDefault = true;
+        break;
+      }
+    }
+
+    if (!hasOpenDefault) {
+      let code = this._makeDefaultCode(this.defaultSeq);
+      while (this.rooms.has(code)) {
+        this.defaultSeq++;
+        code = this._makeDefaultCode(this.defaultSeq);
+      }
+      const seqLabel = this.defaultSeq;
+      this.defaultSeq++;
+      this.rooms.set(code, {
+        code,
+        name: `Arène Publique #${seqLabel}`,
+        hostName: 'Ouverte à tous',
+        isDefault: true,
+        status: 'waiting',
+        players: 0,
+        maxPlayers: 32,
+        mapType: 'classic',
+        preset: 'classic',
+        setsToWin: 3,
+        timeLimit: 120,
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+  }
+
+  async fetch(request) {
+    await this._ensureLoaded();
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (request.method === 'GET' && path === '/api/bomberman/public') {
+      this._pruneAndEnsureDefault();
+      await this._persist();
+      const list = Array.from(this.rooms.values()).sort((a, b) => {
+        // Salle par défaut en attente toujours en premier, puis en attente, puis en cours
+        const scoreA = (a.isDefault && a.status === 'waiting' ? 0 : (a.status === 'waiting' ? 1 : 2));
+        const scoreB = (b.isDefault && b.status === 'waiting' ? 0 : (b.status === 'waiting' ? 1 : 2));
+        if (scoreA !== scoreB) return scoreA - scoreB;
+        return (b.players || 0) - (a.players || 0);
+      });
+      return Response.json({ ok: true, now: Date.now(), rooms: list });
+    }
+
+    if (request.method === 'POST' && path === '/api/bomberman/public/upsert') {
+      let body;
+      try { body = await request.json(); } catch (e) { return new Response('Bad JSON', { status: 400 }); }
+      const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      if (code.length < 4) return new Response('Invalid code', { status: 400 });
+
+      const existing = this.rooms.get(code);
+      const isDefault = existing ? !!existing.isDefault : !!body.isDefault;
+      const status = body.status === 'playing' ? 'playing' : 'waiting';
+      const now = Date.now();
+
+      const validMaps = ['classic', 'random', 'open', 'cross', 'ice'];
+      const validPresets = ['classic', 'chaos', 'express'];
+
+      const room = {
+        code,
+        name: String(body.name || (existing && existing.name) || `Salle ${code}`).trim().slice(0, 32) || `Salle ${code}`,
+        hostName: String(body.hostName || (existing && existing.hostName) || 'Hôte').trim().slice(0, 16) || 'Hôte',
+        isDefault,
+        status,
+        players: Math.max(0, Math.min(32, Number(body.players) | 0)),
+        maxPlayers: Math.max(2, Math.min(32, Number(body.maxPlayers) || (existing && existing.maxPlayers) || 32)),
+        mapType: validMaps.includes(body.mapType) ? body.mapType : (existing ? existing.mapType : 'classic'),
+        preset: validPresets.includes(body.preset) ? body.preset : (existing ? existing.preset : 'classic'),
+        setsToWin: Math.max(1, Math.min(5, Number(body.setsToWin) || 3)),
+        timeLimit: Math.max(20, Math.min(300, Number(body.timeLimit) || 120)),
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now
+      };
+      this.rooms.set(code, room);
+
+      // Si une salle par défaut passe en cours, une nouvelle salle par défaut 32j s'ouvre aussitôt !
+      this._pruneAndEnsureDefault();
+      await this._persist();
+      return Response.json({ ok: true, room });
+    }
+
+    if (request.method === 'POST' && path === '/api/bomberman/public/remove') {
+      let body;
+      try { body = await request.json(); } catch (e) { return new Response('Bad JSON', { status: 400 }); }
+      const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      const existing = this.rooms.get(code);
+      if (existing) {
+        if (existing.isDefault && existing.status === 'waiting') {
+          existing.players = 0;
+          existing.hostName = 'Ouverte à tous';
+          existing.updatedAt = Date.now();
+        } else {
+          this.rooms.delete(code);
+        }
+      }
+      this._pruneAndEnsureDefault();
+      await this._persist();
+      return Response.json({ ok: true });
+    }
+
+    return new Response('Not found', { status: 404 });
+  }
+}
+
+// =========================================================================
+// DURABLE OBJECT : RELAIS WEBSOCKET DE SALLE (GameRoom)
+// Supporte role=host, role=guest, et role=auto (devient hôte si salle vide,
+// sinon invité — idéal pour la salle publique 32j toujours ouverte !)
+// =========================================================================
 export class GameRoom extends DurableObject {
   _getHostWs() {
     const hosts = this.ctx.getWebSockets('host');
@@ -68,13 +265,17 @@ export class GameRoom extends DurableObject {
     const url = new URL(request.url);
     const code = (url.pathname.split('/').pop() || '');
     const limits = GAME_LIMITS;
-    const role = url.searchParams.get('role') === 'host' ? 'host' : 'guest';
+    const requestedRole = url.searchParams.get('role') || 'guest';
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    if (role === 'host') {
-      const existingHost = this._getHostWs();
+    const existingHost = this._getHostWs();
+    const effectiveRole = requestedRole === 'auto'
+      ? (existingHost ? 'guest' : 'host')
+      : (requestedRole === 'host' ? 'host' : 'guest');
+
+    if (effectiveRole === 'host') {
       if (existingHost) {
         this.ctx.acceptWebSocket(server, ['rejected']);
         try {
@@ -102,7 +303,7 @@ export class GameRoom extends DurableObject {
         nextGuestSeq: 1
       });
       try {
-        server.send(JSON.stringify({ type: '_ws_host_ready', roomCode: code, maxPlayers }));
+        server.send(JSON.stringify({ type: '_ws_host_ready', roomCode: code, maxPlayers, promoted: requestedRole === 'auto' }));
       } catch (e) {}
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -161,11 +362,7 @@ export class GameRoom extends DurableObject {
     if (rawMessage.length > maxBytes) return;
 
     let msg;
-    try {
-      msg = JSON.parse(rawMessage);
-    } catch (e) {
-      return;
-    }
+    try { msg = JSON.parse(rawMessage); } catch (e) { return; }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
 
     if (att.role === 'host') {
@@ -202,7 +399,6 @@ export class GameRoom extends DurableObject {
       return;
     }
 
-    // Message invité -> relayé à l'hôte
     const hostWs = this._getHostWs();
     if (!hostWs) {
       try { ws.close(1000, 'host-gone'); } catch (e) {}

@@ -1128,6 +1128,161 @@ class DuelNetwork {
     });
   }
 
+  // Rejoint une salle publique existante, ou devient automatiquement l'hôte si elle est vide
+  async joinOrHostRoom(rawCode, maxPlayers = this.defaultMaxPlayers) {
+    const code = DuelNetwork.normalizeCode(rawCode);
+    if (!code || code.length < 4) {
+      this.onError('Code de salle invalide.');
+      return { ok: false };
+    }
+    this.disconnect(true);
+    const opSeq = ++this._opSeq;
+    this.roomCode = code;
+    this.maxPlayers = clamp(maxPlayers | 0, this.minPlayers, this.maxPlayersLimit);
+    this.locked = false;
+    this.onStatus('connecting', `Connexion à la salle publique ${code}...`);
+
+    if (DuelNetwork.canUseSameOriginWs()) {
+      const res = await new Promise((resolve) => {
+        let settled = false;
+        let timer = null;
+        let ws;
+        const done = (r) => {
+          if (settled) return;
+          settled = true;
+          if (timer) { clearTimeout(timer); timer = null; }
+          if (this._cancelPendingOp === cancel) this._cancelPendingOp = null;
+          resolve(r);
+        };
+        const cancel = () => {
+          try { if (ws) ws.close(); } catch (e) {}
+          done({ ok: false, fallback: false });
+        };
+        this._cancelPendingOp = cancel;
+
+        try {
+          const url = this.buildRoomWsUrl(code, { role: 'auto', max: this.maxPlayers });
+          ws = new window.WebSocket(url);
+        } catch (e) {
+          done({ ok: false, fallback: true });
+          return;
+        }
+        this.ws = ws;
+
+        timer = setTimeout(() => {
+          if (settled || opSeq !== this._opSeq) return;
+          if (this.ws === ws) this.ws = null;
+          try { ws.close(); } catch (e) {}
+          done({ ok: false, fallback: true });
+        }, DuelNetwork.WS_CONNECT_TIMEOUT_MS);
+
+        ws.onmessage = (ev) => {
+          if (opSeq !== this._opSeq || this.ws !== ws || typeof ev.data !== 'string') return;
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          if (!msg || typeof msg !== 'object') return;
+
+          if (!settled) {
+            if (msg.type === '_ws_host_ready') {
+              this.role = 'host';
+              this.transport = 'ws';
+              this.connected = true;
+              this._startHeartbeat();
+              this.onStatus('waiting', this.waitingText(this.roomCode, this.maxPlayers));
+              done({ ok: true, role: 'host', roomCode: this.roomCode });
+              return;
+            }
+            if (msg.type === '_ws_guest_open') {
+              this.role = 'guest';
+              this.transport = 'ws';
+              this.connected = true;
+              this._lastPongAt = Date.now();
+              this._startHeartbeat();
+              this.onStatus('connected', `Connecté à la salle ${this.roomCode} !`);
+              done({ ok: true, role: 'guest', roomCode: this.roomCode });
+              this.onConnect({ role: this.role, roomCode: this.roomCode, transport: this.transport });
+              return;
+            }
+            if (msg.type === '_room_full' || msg.type === '_ws_error') {
+              const reason = msg.reason || msg.message || 'Impossible de rejoindre cette salle.';
+              if (this.ws === ws) this.ws = null;
+              try { ws.close(); } catch (e) {}
+              done({ ok: false, fallback: false, error: reason });
+              return;
+            }
+            return;
+          }
+
+          if (this.role === 'host') {
+            if (msg.type === '_ws_peer_join' && typeof msg.peerId === 'string') {
+              const now = Date.now();
+              this.conns.set(msg.peerId, {
+                conn: null, peerId: msg.peerId, lastPongAt: now, opened: true,
+                openTimer: null, tokens: DuelNetwork.RATE_BURST, lastTokenAt: now, lastPingReplyAt: 0
+              });
+              this.onPeerJoin(msg.peerId);
+              return;
+            }
+            if (msg.type === '_ws_peer_leave' && typeof msg.peerId === 'string') {
+              if (this.conns.delete(msg.peerId)) this.onPeerLeave(msg.peerId, 'déconnecté');
+              return;
+            }
+            if (msg.type === '_ws_relay' && typeof msg.from === 'string') {
+              const entry = this.conns.get(msg.from);
+              if (!entry) return;
+              const t = Date.now();
+              if (!this._consumeRateToken(entry, t)) return;
+              if (!DuelNetwork._isValidPayload(msg.payload, DuelNetwork.MAX_HOST_PAYLOAD_BYTES)) return;
+              if (msg.payload.type === '_ping') {
+                if (t - entry.lastPingReplyAt >= 1000) {
+                  entry.lastPingReplyAt = t;
+                  this.sendTo(msg.from, { type: '_pong' });
+                }
+                return;
+              }
+              if (msg.payload.type === '_pong') { entry.lastPongAt = t; return; }
+              this.onMessage(msg.payload, msg.from);
+            }
+          } else {
+            if (msg.type === '_ws_host_closed') {
+              this.disconnect(true);
+              this.onDisconnect('L\'hôte a fermé la salle.');
+              return;
+            }
+            this._handleGuestPayload(msg);
+          }
+        };
+
+        ws.onerror = () => {
+          if (opSeq !== this._opSeq) return;
+          if (!settled) { if (this.ws === ws) this.ws = null; done({ ok: false, fallback: true }); }
+        };
+        ws.onclose = () => {
+          if (opSeq !== this._opSeq) return;
+          if (!settled) { if (this.ws === ws) this.ws = null; done({ ok: false, fallback: true }); return; }
+          if (this.ws === ws && this.connected) {
+            this.disconnect(true);
+            this.onDisconnect('Connexion perdue avec la salle.');
+          }
+        };
+      });
+
+      if (opSeq !== this._opSeq) return { ok: false };
+      if (res.ok) return res;
+      if (!res.fallback) {
+        this.onError(res.error || 'Impossible de rejoindre la salle.');
+        return { ok: false };
+      }
+    }
+
+    // Repli hors Worker : tenter de rejoindre, sinon créer la salle
+    const joined = await this.joinRoom(code);
+    if (joined) return { ok: true, role: 'guest', roomCode: code };
+    const hosted = await this.hostRoom(this.maxPlayers, code);
+    if (hosted) return { ok: true, role: 'host', roomCode: hosted };
+    return { ok: false };
+  }
+
   async _joinViaPeerJS(opSeq, code) {
     try {
       await DuelNetwork.loadPeerJS();

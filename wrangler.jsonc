@@ -13,6 +13,10 @@
       {
         "name": "GAME_ROOMS",
         "class_name": "GameRoom"
+      },
+      {
+        "name": "LOBBY_DIRECTORY",
+        "class_name": "LobbyDirectory"
       }
     ]
   },
@@ -20,6 +24,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["GameRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["LobbyDirectory"]
     }
   ]
 }

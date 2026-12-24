@@ -1,17 +1,12 @@
 'use strict';
 
 // =========================================================================
-// MODE MULTIJOUEUR EN LIGNE (SALON SANS EFFECTIF PRÉDÉFINI)
-// Architecture réseau du jeu (DuelNetwork + SharedRoom) :
-// - Le salon compte simplement les joueurs connectés (pas de max affiché).
-// - La carte s'agrandit automatiquement selon le nombre de joueurs.
-// - Simulation autoritaire 60 Hz chez l'hôte + snapshots compacts 20 Hz.
-// - Décompte synchronisé UTC, classement final, renommage et Revanche.
+// MULTIJOUEUR AUTORITAIRE + SALLES PUBLIQUES / PRIVÉES + GROUPE PERSISTANT
 // =========================================================================
 
 const Multi = (() => {
   const GUEST_KEEPALIVE_MS = 80;
-  const SNAPSHOT_INTERVAL_TICKS = 3; // 20 Hz
+  const SNAPSHOT_INTERVAL_TICKS = 3;
   const MAX_SCORE = 100;
 
   let net = null;
@@ -23,7 +18,15 @@ const Multi = (() => {
   let countdownTimers = [];
   let resultShown = false;
   let lastWinnerId = null;
+  let lastAwards = [];
   let playerName = loadStoredName(BM.NAME_KEY);
+
+  let roomMeta = {
+    isPublic: false,
+    isDefault: false,
+    name: '',
+    maxPlayers: 32
+  };
 
   let roomConfig = {
     setsToWin: 3,
@@ -32,22 +35,25 @@ const Multi = (() => {
     mapType: 'classic',
     chainMode: 'all',
     preset: 'classic',
+    startBombs: 1,
+    startRange: 1,
+    startSpeed: 1,
     enableSkulls: true,
     enableRevenge: true,
     enableAirdrops: true
   };
-  let lastAwards = [];
 
   let pendingEvents = [];
   let lastSentPhase = '';
   let lastInputSig = '';
   let lastInputSentAt = 0;
+  let publicHeartbeatTimer = null;
 
   function sanitizeRoomConfig(raw) {
     const c = (raw && typeof raw === 'object') ? raw : {};
-    const validMaps = ['classic', 'random', 'open', 'cross', 'ice'];
+    const validMaps = Object.keys(MAP_DEFS);
     const validChains = ['all', 'enemies', 'off'];
-    const validPresets = ['classic', 'chaos', 'express'];
+    const validPresets = Object.keys(GAME_PRESETS);
     const preset = validPresets.includes(c.preset) ? c.preset : 'classic';
     const pDef = GAME_PRESETS[preset] || GAME_PRESETS.classic;
     return {
@@ -78,8 +84,7 @@ const Multi = (() => {
       if (id < 0 || seen.has(id)) continue;
       seen.add(id);
       out.push({
-        id,
-        peerId: null,
+        id, peerId: null,
         name: sanitizeName(r.name),
         colorIndex: sanitizeInt(r.colorIndex, 0, PLAYER_PALETTES.length - 1, id % PLAYER_PALETTES.length),
         rematch: !!r.rematch,
@@ -91,17 +96,50 @@ const Multi = (() => {
 
   function publicRoster() {
     return roster.map((p) => ({
-      id: p.id,
-      name: p.name,
-      colorIndex: p.colorIndex,
-      rematch: !!p.rematch,
-      connected: p.connected !== false
+      id: p.id, name: p.name, colorIndex: p.colorIndex,
+      rematch: !!p.rematch, connected: p.connected !== false
     }));
   }
 
   function clearCountdownTimers() {
     for (const id of countdownTimers) clearTimeout(id);
     countdownTimers = [];
+  }
+
+  function stopPublicHeartbeat(removeFromDir = false) {
+    if (publicHeartbeatTimer) {
+      clearInterval(publicHeartbeatTimer);
+      publicHeartbeatTimer = null;
+    }
+    if (removeFromDir && roomMeta.isPublic && net && net.role === 'host' && net.roomCode) {
+      LobbyAPI.removeRoom(net.roomCode);
+    }
+  }
+
+  function syncPublicDirectory(statusOverride = null) {
+    if (!roomMeta.isPublic || !net || net.role !== 'host' || !net.connected || !net.roomCode) return;
+    const status = statusOverride || ((phase === 'playing' || phase === 'countdown') ? 'playing' : 'waiting');
+    const connectedCount = roster.filter((p) => p.connected !== false).length;
+    LobbyAPI.upsertRoom({
+      code: net.roomCode,
+      name: roomMeta.name || `Salle ${net.roomCode}`,
+      hostName: playerName,
+      isDefault: !!roomMeta.isDefault,
+      status,
+      players: connectedCount,
+      maxPlayers: roomMeta.maxPlayers || 32,
+      mapType: roomConfig.mapType,
+      preset: roomConfig.preset,
+      setsToWin: roomConfig.setsToWin,
+      timeLimit: roomConfig.timeLimit
+    });
+  }
+
+  function startPublicHeartbeat() {
+    stopPublicHeartbeat(false);
+    if (!roomMeta.isPublic) return;
+    syncPublicDirectory();
+    publicHeartbeatTimer = setInterval(() => syncPublicDirectory(), 10000);
   }
 
   function resetHooks() {
@@ -113,221 +151,150 @@ const Multi = (() => {
     lastInputSentAt = 0;
   }
 
-  function setLobbyStatus(msg, kind) {
-    const el = document.getElementById('lobbyStatus');
-    el.textContent = msg || '';
-    el.dataset.kind = kind || '';
-  }
-
-  function setLobbyError(msg) {
-    const el = document.getElementById('lobbyError');
-    el.textContent = msg || '';
-    el.classList.toggle('hidden', !msg);
-  }
-
-  function setLobbyBusy(b) {
-    document.getElementById('lobbyCreate').disabled = b;
-    document.getElementById('lobbyJoin').disabled = b;
-  }
-
-  function hideHostLobbyUi() {
-    document.getElementById('lobbyRoom').classList.add('hidden');
-    document.getElementById('lobbyStartNow').classList.add('hidden');
-    document.getElementById('lobbyPlayers').classList.add('hidden');
-  }
-
-  function syncHostConfigControls() {
-    const isHost = !!(net && net.role === 'host');
-    const wrap = document.getElementById('lobbyConfigFields');
-    if (wrap) {
-      wrap.querySelectorAll('select').forEach((sel) => {
-        sel.disabled = net && net.connected && !isHost;
-      });
-    }
-    document.getElementById('lobby-sets').value = String(roomConfig.setsToWin);
-    document.getElementById('lobby-time').value = String(roomConfig.timeLimit);
-    document.getElementById('lobby-random-pos').value = roomConfig.randomPositions ? '1' : '0';
-    document.getElementById('lobby-map').value = roomConfig.mapType;
-    document.getElementById('lobby-chain').value = roomConfig.chainMode;
-    document.getElementById('lobby-skulls').value = roomConfig.enableSkulls ? '1' : '0';
-    document.getElementById('lobby-revenge').value = roomConfig.enableRevenge ? '1' : '0';
-    document.querySelectorAll('#lobbyPresetBar .preset-pill').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.preset === roomConfig.preset);
-      btn.disabled = !!(net && net.connected && !isHost);
-    });
-  }
-
-  function applyLobbyPreset(presetKey) {
-    if (net && net.connected && net.role !== 'host') return;
-    const def = GAME_PRESETS[presetKey] || GAME_PRESETS.classic;
-    roomConfig = sanitizeRoomConfig({
-      ...roomConfig,
-      preset: presetKey,
-      timeLimit: def.timeLimit,
-      enableSkulls: def.enableSkulls,
-      enableRevenge: def.enableRevenge,
-      enableAirdrops: def.enableAirdrops,
-      chainMode: def.chainMode
-    });
-    syncHostConfigControls();
-    if (net && net.role === 'host' && net.connected && phase === 'lobby') {
-      net.broadcast({
-        type: 'roster',
-        players: publicRoster(),
-        config: roomConfig,
-        roomCode: net.roomCode
-      });
-    }
-  }
-
-  function readHostConfigFromUi() {
-    roomConfig = sanitizeRoomConfig({
-      ...roomConfig,
-      setsToWin: parseInt(document.getElementById('lobby-sets').value, 10),
-      timeLimit: parseInt(document.getElementById('lobby-time').value, 10),
-      randomPositions: document.getElementById('lobby-random-pos').value === '1',
-      mapType: document.getElementById('lobby-map').value,
-      chainMode: document.getElementById('lobby-chain').value,
-      enableSkulls: document.getElementById('lobby-skulls').value === '1',
-      enableRevenge: document.getElementById('lobby-revenge').value === '1'
-    });
-    if (net && net.role === 'host' && net.connected && phase === 'lobby') {
-      net.broadcast({
-        type: 'roster',
-        players: publicRoster(),
-        config: roomConfig,
-        roomCode: net.roomCode
-      });
-      renderLobbyPlayers();
-    }
-  }
-
-  function renderLobbyPlayers() {
-    SharedRoom.renderLobbyPlayers({
-      boxEl: document.getElementById('lobbyPlayers'),
-      startBtnEl: document.getElementById('lobbyStartNow'),
-      roster,
-      myId,
-      isHost: !!(net && net.role === 'host'),
-      inLobby: phase === 'lobby',
-      titleText: `Joueurs dans la salle (${roster.length}) • ${roomConfig.setsToWin} trophées`,
-      startReadyText: `▶ Lancer la partie (${roster.length} joueurs)`
-    });
-  }
-
   function ensureNet() {
     if (net) return net;
     net = new DuelNetwork({
       game: 'bomberman',
-      onStatus: (status, msg) => setLobbyStatus(msg, status),
-      onConnect: () => {
-        net.send({ type: 'hello', name: playerName });
-      },
+      onStatus: (status, msg) => Menus.setRoomStatus(msg, status),
+      onConnect: () => { net.send({ type: 'hello', name: playerName }); },
       onPeerJoin: () => {},
       onPeerLeave: (peerId) => onHostPeerLeave(peerId),
       onMessage: onMessage,
       onDisconnect: onDisconnect,
       onError: (msg) => {
-        setLobbyBusy(false);
-        setLobbyError(msg);
+        Menus.setRoomBusy(false);
+        Menus.setRoomError(msg);
       }
     });
     return net;
   }
 
-  function applyName() {
-    const raw = document.getElementById('lobbyName').value;
-    playerName = sanitizeName(raw, playerName);
-    saveStoredName(BM.NAME_KEY, playerName);
-  }
-
-  function openLobby() {
-    clearCountdownTimers();
-    resetHooks();
-    if (net) net.disconnect(true);
-    engine.networkMode = false;
-    engine.isHost = true;
-    engine.phase = 'menu';
-    roster = [];
-    phase = 'lobby';
-    ensureNet();
-    document.getElementById('lobbyName').value = playerName;
-    document.getElementById('lobbyJoinCode').value = '';
-    hideHostLobbyUi();
-    setLobbyError('');
-    setLobbyStatus('', '');
-    setLobbyBusy(false);
-    syncHostConfigControls();
-    UI.showModal('lobby-modal');
-  }
-
-  function closeLobby() {
-    clearCountdownTimers();
-    resetHooks();
-    if (net) net.disconnect(true);
-    engine.networkMode = false;
-    engine.isHost = true;
-    engine.phase = 'menu';
-    roster = [];
-    phase = 'idle';
-    UI.showModal('setup-modal');
-  }
-
   function pickUnusedColorIndex() {
     const used = new Set(roster.map((p) => p.colorIndex));
-    for (let i = 0; i < PLAYER_PALETTES.length; i++) {
-      if (!used.has(i)) return i;
-    }
+    for (let i = 0; i < PLAYER_PALETTES.length; i++) if (!used.has(i)) return i;
     return roster.length % PLAYER_PALETTES.length;
   }
 
-  async function createRoom() {
-    applyName();
-    document.getElementById('lobbyJoinCode').value = '';
-    hideHostLobbyUi();
+  function setPlayerName(raw) {
+    playerName = sanitizeName(raw, playerName);
+    saveStoredName(BM.NAME_KEY, playerName);
+    return playerName;
+  }
+
+  function getPlayerName() { return playerName; }
+  function getRoomConfig() { return { ...roomConfig }; }
+  function getRoomMeta() { return { ...roomMeta, code: net ? net.roomCode : '' }; }
+
+  function updateHostConfig(partial) {
+    roomConfig = sanitizeRoomConfig({ ...roomConfig, ...partial });
+    if (net && net.role === 'host' && net.connected && phase === 'lobby') {
+      net.broadcast({
+        type: 'roster',
+        players: publicRoster(),
+        config: roomConfig,
+        roomCode: net.roomCode,
+        roomMeta
+      });
+      syncPublicDirectory('waiting');
+      Menus.renderActiveLobby(roster, myId, true, roomConfig, getRoomMeta());
+    }
+  }
+
+  async function createRoom({ rawName, roomName, isPublic, maxPlayers, config }) {
+    setPlayerName(rawName);
+    stopPublicHeartbeat(true);
+    clearCountdownTimers();
+    resetHooks();
+    if (net) net.disconnect(true);
+
+    phase = 'lobby';
     roster = [];
-    setLobbyError('');
-    setLobbyBusy(true);
-    readHostConfigFromUi();
-    const code = await ensureNet().hostRoom(BM.MAX_MULTI_PLAYERS);
-    if (phase !== 'lobby') return;
-    setLobbyBusy(false);
-    if (!code) return;
+    roomConfig = sanitizeRoomConfig(config || roomConfig);
+    roomMeta = {
+      isPublic: !!isPublic,
+      isDefault: false,
+      name: String(roomName || '').trim().slice(0, 32) || `Salle de ${playerName}`,
+      maxPlayers: sanitizeInt(maxPlayers, 2, 32, 32)
+    };
+
+    Menus.setRoomError('');
+    Menus.setRoomBusy(true);
+    const code = await ensureNet().hostRoom(roomMeta.maxPlayers);
+    if (phase !== 'lobby') return false;
+    Menus.setRoomBusy(false);
+    if (!code) return false;
 
     myId = 0;
-    roster = [{
-      id: 0,
-      peerId: 'host',
-      name: playerName,
-      colorIndex: 0,
-      rematch: false,
-      connected: true
-    }];
-    document.getElementById('lobbyRoom').classList.remove('hidden');
-    document.getElementById('lobbyRoomCode').textContent = code;
-    syncHostConfigControls();
-    renderLobbyPlayers();
-    setLobbyStatus(`Salle ${code} — 1 joueur connecté`, 'connected');
+    roster = [{ id: 0, peerId: 'host', name: playerName, colorIndex: 0, rematch: false, connected: true }];
+    if (roomMeta.isPublic) startPublicHeartbeat();
+    Menus.openActiveLobbyView(roster, myId, true, roomConfig, getRoomMeta());
+    Menus.setRoomStatus(`Salle ${code} ${roomMeta.isPublic ? 'publique' : 'privée'} prête — 1 joueur`, 'connected');
+    return true;
   }
 
-  async function joinRoom() {
-    applyName();
-    hideHostLobbyUi();
+  async function joinRoomByCode(rawCode, rawName) {
+    setPlayerName(rawName);
+    stopPublicHeartbeat(true);
+    clearCountdownTimers();
+    resetHooks();
+    if (net) net.disconnect(true);
+
+    phase = 'lobby';
     roster = [];
-    setLobbyError('');
-    setLobbyBusy(true);
-    const ok = await ensureNet().joinRoom(document.getElementById('lobbyJoinCode').value);
-    if (phase !== 'lobby') return;
-    if (!ok) setLobbyBusy(false);
+    roomMeta = { isPublic: false, isDefault: false, name: '', maxPlayers: 32 };
+    Menus.setRoomError('');
+    Menus.setRoomBusy(true);
+    const ok = await ensureNet().joinRoom(rawCode);
+    if (phase !== 'lobby') return false;
+    if (!ok) Menus.setRoomBusy(false);
+    return ok;
   }
 
+  async function joinPublicRoom(room, rawName) {
+    if (!room || !room.code) return false;
+    setPlayerName(rawName);
+    stopPublicHeartbeat(true);
+    clearCountdownTimers();
+    resetHooks();
+    if (net) net.disconnect(true);
 
-  /* ----- DÉMARRAGE & DÉCOMPTE SYNCHRONISÉ ----- */
+    phase = 'lobby';
+    roster = [];
+    roomConfig = sanitizeRoomConfig({
+      mapType: room.mapType,
+      preset: room.preset,
+      setsToWin: room.setsToWin,
+      timeLimit: room.timeLimit
+    });
+    roomMeta = {
+      isPublic: true,
+      isDefault: !!room.isDefault,
+      name: room.name || `Salle ${room.code}`,
+      maxPlayers: room.maxPlayers || 32
+    };
+
+    Menus.setRoomError('');
+    Menus.setRoomBusy(true);
+    const res = await ensureNet().joinOrHostRoom(room.code, roomMeta.maxPlayers);
+    if (phase !== 'lobby') return false;
+    Menus.setRoomBusy(false);
+    if (!res || !res.ok) return false;
+
+    if (res.role === 'host') {
+      myId = 0;
+      roster = [{ id: 0, peerId: 'host', name: playerName, colorIndex: 0, rematch: false, connected: true }];
+      startPublicHeartbeat();
+      Menus.openActiveLobbyView(roster, myId, true, roomConfig, getRoomMeta());
+      Menus.setRoomStatus(`${roomMeta.name} (${room.code}) — tu es le chef de la salle !`, 'connected');
+    }
+    return true;
+  }
+
   function beginMatch() {
     if (!net || net.role !== 'host') return;
     roster = roster.filter((p) => p.connected !== false);
     if (roster.length < 2) {
-      updateRematchUi();
+      HUD.updateRematchUi(roster, myId, false);
       return;
     }
 
@@ -347,6 +314,8 @@ const Multi = (() => {
     };
     net.broadcast(payload);
     clockOffsetMs = 0;
+    // Passer la salle en 'playing' -> si c'est la salle publique par défaut, le Worker ouvre aussitôt la suivante !
+    syncPublicDirectory('playing');
     runCountdown(seed, roomConfig, startUtcMs, payload.players);
   }
 
@@ -354,6 +323,7 @@ const Multi = (() => {
     phase = 'countdown';
     resultShown = false;
     lastWinnerId = null;
+    lastAwards = [];
     resetHooks();
     roomConfig = sanitizeRoomConfig(cfg);
     matchStartUtcMs = Number.isFinite(startUtcMs) ? startUtcMs : (Date.now() + clockOffsetMs + 3300);
@@ -365,11 +335,11 @@ const Multi = (() => {
     }
 
     clearCountdownTimers();
-    UI.hideAllModals();
+    Menus.hideAllModals();
 
-    const isHost = !!(net && net.role === 'host');
+    const isHostNow = !!(net && net.role === 'host');
     engine.networkMode = true;
-    engine.isHost = isHost;
+    engine.isHost = isHostNow;
     engine.localPlayerId = myId;
 
     const matchRoster = roster.map((p) => ({
@@ -393,8 +363,9 @@ const Multi = (() => {
     const cdOverlay = document.getElementById('countdownOverlay');
     const cdNum = document.getElementById('countdownNum');
     const cdSub = document.getElementById('countdownSub');
+    const mapLbl = (MAP_DEFS[roomConfig.mapType] || MAP_DEFS.classic).label;
     cdNum.textContent = '3';
-    cdSub.textContent = `${roster.length} joueurs • carte ${engine.cols}×${engine.rows} • ${roomConfig.setsToWin} trophées`;
+    cdSub.textContent = `${roster.length} joueurs • ${mapLbl} (${engine.cols}×${engine.rows}) • ${roomConfig.setsToWin} trophées`;
     cdOverlay.classList.remove('hidden');
 
     SharedRoom.runSyncedCountdown({
@@ -411,7 +382,7 @@ const Multi = (() => {
         phase = 'playing';
         engine.phase = 'playing';
         engine.showBanner('GO !', '', 0.75);
-        if (isHost) {
+        if (isHostNow) {
           sfx.onSfxEvent = (name, arg) => pendingEvents.push(['sfx', name, arg]);
           engine.onVisualEvent = (ev) => pendingEvents.push(ev);
           broadcastSnapshot(true);
@@ -420,8 +391,6 @@ const Multi = (() => {
     });
   }
 
-
-  /* ----- SYNCHRONISATION 60 HZ <-> 20 HZ ----- */
   function broadcastSnapshot(force = false) {
     if (!net || net.role !== 'host' || !net.connected) return;
     const phaseChanged = (engine.phase !== lastSentPhase);
@@ -441,19 +410,10 @@ const Multi = (() => {
     if (phase !== 'playing' || !net || net.role === 'host' || !net.connected) return;
     const sig = `${localInput.dx},${localInput.dy},${localInput.lastAxis},${localInput.btnA ? 1 : 0},${localInput.btnB ? 1 : 0}`;
     const now = performance.now();
-    const hasEdge = localInput.btnA || localInput.btnB;
-
-    if (sig !== lastInputSig || hasEdge || (now - lastInputSentAt >= GUEST_KEEPALIVE_MS)) {
+    if (sig !== lastInputSig || localInput.btnA || localInput.btnB || (now - lastInputSentAt >= GUEST_KEEPALIVE_MS)) {
       lastInputSig = sig;
       lastInputSentAt = now;
-      net.send({
-        type: 'in',
-        dx: localInput.dx,
-        dy: localInput.dy,
-        la: localInput.lastAxis,
-        a: localInput.btnA ? 1 : 0,
-        b: localInput.btnB ? 1 : 0
-      });
+      net.send({ type: 'in', dx: localInput.dx, dy: localInput.dy, la: localInput.lastAxis, a: localInput.btnA ? 1 : 0, b: localInput.btnB ? 1 : 0 });
     }
   }
 
@@ -492,27 +452,23 @@ const Multi = (() => {
     engine.phase = 'menu';
     roster = roster.filter((p) => p.connected !== false);
     for (const p of roster) p.rematch = false;
+    // Une fois la partie par défaut terminée, le groupe reste en salle personnalisée publique
+    roomMeta.isDefault = false;
+    syncPublicDirectory('waiting');
     net.broadcast({
       type: 'back_lobby',
       players: publicRoster(),
       config: roomConfig,
-      roomCode: net.roomCode
+      roomCode: net.roomCode,
+      roomMeta
     });
-    document.getElementById('lobbyRoom').classList.remove('hidden');
-    document.getElementById('lobbyRoomCode').textContent = net.roomCode || '------';
-    syncHostConfigControls();
-    renderLobbyPlayers();
-    setLobbyStatus(`Salle ${net.roomCode} — groupe conservé (${roster.length} joueurs)`, 'connected');
-    UI.showModal('lobby-modal');
+    Menus.openActiveLobbyView(roster, myId, true, roomConfig, getRoomMeta());
+    Menus.setRoomStatus(`Groupe conservé (${roster.length} joueurs) — choisis la prochaine carte !`, 'connected');
   }
 
-  /* ----- MESSAGES RÉSEAU ----- */
   function onMessage(m, fromPeerId) {
-    if (net && net.role === 'host') {
-      handleHostMessage(m, fromPeerId);
-    } else {
-      handleGuestMessage(m);
-    }
+    if (net && net.role === 'host') handleHostMessage(m, fromPeerId);
+    else handleGuestMessage(m);
   }
 
   function handleHostMessage(m, fromPeerId) {
@@ -522,56 +478,31 @@ const Multi = (() => {
         const cleanName = sanitizeName(m.name);
         let player = roster.find((p) => p.peerId === fromPeerId);
         if (!player) {
-          if (roster.length >= BM.MAX_MULTI_PLAYERS) return;
+          if (roster.length >= roomMeta.maxPlayers) return;
           const nextId = roster.reduce((mx, p) => Math.max(mx, p.id), 0) + 1;
-          player = {
-            id: nextId,
-            peerId: fromPeerId,
-            name: cleanName,
-            colorIndex: pickUnusedColorIndex(),
-            rematch: false,
-            connected: true
-          };
+          player = { id: nextId, peerId: fromPeerId, name: cleanName, colorIndex: pickUnusedColorIndex(), rematch: false, connected: true };
           roster.push(player);
         } else {
           player.name = cleanName;
           player.connected = true;
         }
-        net.sendTo(fromPeerId, {
-          type: 'welcome',
-          yourId: player.id,
-          config: roomConfig,
-          roomCode: net.roomCode
-        });
-        net.broadcast({
-          type: 'roster',
-          players: publicRoster(),
-          config: roomConfig,
-          roomCode: net.roomCode
-        });
-        renderLobbyPlayers();
-        setLobbyStatus(`Salle ${net.roomCode} — ${roster.length} joueur(s) connecté(s)`, 'connected');
+        net.sendTo(fromPeerId, { type: 'welcome', yourId: player.id, config: roomConfig, roomCode: net.roomCode, roomMeta });
+        net.broadcast({ type: 'roster', players: publicRoster(), config: roomConfig, roomCode: net.roomCode, roomMeta });
+        syncPublicDirectory('waiting');
+        Menus.renderActiveLobby(roster, myId, true, roomConfig, getRoomMeta());
+        Menus.setRoomStatus(`Salle ${net.roomCode} — ${roster.length}/${roomMeta.maxPlayers} joueur(s)`, 'connected');
         break;
       }
       case 'in': {
         if (phase !== 'playing') return;
         const p = roster.find((x) => x.peerId === fromPeerId);
-        if (!p) return;
-        engine.setRemoteInput(p.id, {
-          dx: m.dx,
-          dy: m.dy,
-          lastAxis: m.la,
-          btnA: !!m.a,
-          btnB: !!m.b
-        });
+        if (p) engine.setRemoteInput(p.id, { dx: m.dx, dy: m.dy, lastAxis: m.la, btnA: !!m.a, btnB: !!m.b });
         break;
       }
       case 'em': {
         if (phase !== 'playing' && phase !== 'countdown') return;
         const p = roster.find((x) => x.peerId === fromPeerId);
-        if (p && typeof m.emoji === 'string' && EMOTES.includes(m.emoji)) {
-          engine.triggerEmote(p.id, m.emoji);
-        }
+        if (p && typeof m.emoji === 'string' && EMOTES.includes(m.emoji)) engine.triggerEmote(p.id, m.emoji);
         break;
       }
       case 'rename': {
@@ -583,15 +514,10 @@ const Multi = (() => {
           const ep = engine.players.find((x) => x.id === p.id);
           if (ep) ep.name = p.name;
           net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-          UI.renderMultiResultBoard(roster, myId, lastWinnerId);
-        } else if (phase === 'lobby') {
-          net.broadcast({
-            type: 'roster',
-            players: publicRoster(),
-            config: roomConfig,
-            roomCode: net.roomCode
-          });
-          renderLobbyPlayers();
+          HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+        } else {
+          net.broadcast({ type: 'roster', players: publicRoster(), config: roomConfig, roomCode: net.roomCode, roomMeta });
+          Menus.renderActiveLobby(roster, myId, true, roomConfig, getRoomMeta());
         }
         break;
       }
@@ -606,14 +532,13 @@ const Multi = (() => {
         }
         p.rematch = true;
         net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-        UI.renderMultiResultBoard(roster, myId, lastWinnerId);
-        updateRematchUi();
+        HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+        HUD.updateRematchUi(roster, myId, false);
         checkAllRematch();
         break;
       }
     }
   }
-
 
   function handleGuestMessage(m) {
     switch (m.type) {
@@ -621,30 +546,18 @@ const Multi = (() => {
         if (phase !== 'lobby') return;
         myId = sanitizeInt(m.yourId, 0, 10000, 0);
         roomConfig = sanitizeRoomConfig(m.config);
-        syncHostConfigControls();
+        if (m.roomMeta) Object.assign(roomMeta, m.roomMeta);
         break;
       case 'roster': {
         if (phase !== 'lobby') return;
         roster = sanitizeRosterList(m.players);
         roomConfig = sanitizeRoomConfig(m.config);
-        syncHostConfigControls();
-        const code = DuelNetwork.normalizeCode(m.roomCode) || (net ? net.roomCode : '');
-        renderLobbyPlayers();
-        setLobbyStatus(`Salle ${code} — ${roster.length} joueur(s) en attente…`, 'connected');
+        if (m.roomMeta) Object.assign(roomMeta, m.roomMeta);
+        Menus.setRoomBusy(false);
+        Menus.openActiveLobbyView(roster, myId, false, roomConfig, getRoomMeta());
+        Menus.setRoomStatus(`Salle ${net.roomCode || m.roomCode} — ${roster.length} joueur(s) en attente…`, 'connected');
         break;
       }
-      case 'start': {
-        if (phase !== 'lobby' && phase !== 'finished') return;
-        const hostNow = Number.isFinite(m.hostNowMs) ? m.hostNowMs : Date.now();
-        clockOffsetMs = hostNow - Date.now();
-        const startMs = Number.isFinite(m.matchStartUtcMs) ? m.matchStartUtcMs : (hostNow + 3300);
-        runCountdown((m.seed >>> 0), m.config, startMs, m.players);
-        break;
-      }
-      case 'st':
-        if (phase !== 'playing' && phase !== 'countdown') return;
-        engine.applyCompactSnapshot(m);
-        break;
       case 'back_lobby': {
         clearCountdownTimers();
         resetHooks();
@@ -653,24 +566,25 @@ const Multi = (() => {
         engine.phase = 'menu';
         roster = sanitizeRosterList(m.players);
         roomConfig = sanitizeRoomConfig(m.config);
-        syncHostConfigControls();
-        const code = DuelNetwork.normalizeCode(m.roomCode) || (net ? net.roomCode : '');
-        document.getElementById('lobbyRoom').classList.remove('hidden');
-        document.getElementById('lobbyRoomCode').textContent = code || '------';
-        renderLobbyPlayers();
-        setLobbyStatus(`Salle ${code} — le chef choisit la prochaine carte…`, 'connected');
-        UI.showModal('lobby-modal');
+        if (m.roomMeta) Object.assign(roomMeta, m.roomMeta);
+        Menus.openActiveLobbyView(roster, myId, false, roomConfig, getRoomMeta());
+        Menus.setRoomStatus(`Le chef prépare la prochaine manche (${roster.length} joueurs)…`, 'connected');
         break;
       }
+      case 'start': {
+        if (phase !== 'lobby' && phase !== 'finished') return;
+        const hostNow = Number.isFinite(m.hostNowMs) ? m.hostNowMs : Date.now();
+        clockOffsetMs = hostNow - Date.now();
+        runCountdown((m.seed >>> 0), m.config, Number.isFinite(m.matchStartUtcMs) ? m.matchStartUtcMs : (hostNow + 3300), m.players);
+        break;
+      }
+      case 'st':
+        if (phase === 'playing' || phase === 'countdown') engine.applyCompactSnapshot(m);
+        break;
       case 'game_end':
         if (phase !== 'playing' && phase !== 'countdown') return;
-        if (Array.isArray(m.scores)) {
-          engine.scores = m.scores.map((s) => sanitizeInt(s, 0, MAX_SCORE, 0));
-        }
-        if (Array.isArray(m.players)) {
-          const clean = sanitizeRosterList(m.players);
-          if (clean.length) roster = clean;
-        }
+        if (Array.isArray(m.scores)) engine.scores = m.scores.map((s) => sanitizeInt(s, 0, MAX_SCORE, 0));
+        if (Array.isArray(m.players)) { const clean = sanitizeRosterList(m.players); if (clean.length) roster = clean; }
         lastAwards = Array.isArray(m.awards) ? m.awards : [];
         engine.phase = 'match_over';
         showMultiResult(m.winnerId === null || m.winnerId === undefined ? null : sanitizeInt(m.winnerId, 0, 10000, 0), false, lastAwards);
@@ -682,16 +596,15 @@ const Multi = (() => {
           for (const cp of clean) {
             const cur = roster.find((x) => x.id === cp.id);
             if (cur) {
-              cur.name = cp.name;
-              cur.rematch = cp.rematch;
+              cur.name = cp.name; cur.rematch = cp.rematch;
               const ep = engine.players.find((x) => x.id === cp.id);
               if (ep) ep.name = cp.name;
             }
           }
           roster = roster.filter((x) => clean.some((cp) => cp.id === x.id));
         }
-        UI.renderMultiResultBoard(roster, myId, lastWinnerId);
-        updateRematchUi();
+        HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+        HUD.updateRematchUi(roster, myId, false);
         break;
     }
   }
@@ -703,37 +616,25 @@ const Multi = (() => {
 
     if (phase === 'lobby') {
       roster.splice(idx, 1);
-      net.broadcast({
-        type: 'roster',
-        players: publicRoster(),
-        config: roomConfig,
-        roomCode: net.roomCode
-      });
-      renderLobbyPlayers();
-      setLobbyStatus(`Salle ${net.roomCode} — ${roster.length} joueur(s) connecté(s)`, 'waiting');
+      net.broadcast({ type: 'roster', players: publicRoster(), config: roomConfig, roomCode: net.roomCode, roomMeta });
+      syncPublicDirectory('waiting');
+      Menus.renderActiveLobby(roster, myId, true, roomConfig, getRoomMeta());
       return;
     }
 
     if (phase === 'playing' || phase === 'countdown') {
       leaving.connected = false;
       const ep = engine.players.find((p) => p.id === leaving.id);
-      if (ep) {
-        ep.disconnected = true;
-        if (ep.alive) engine.killPlayer(ep, -1);
-      }
+      if (ep) { ep.disconnected = true; ep.revenge = false; if (ep.alive) Combat.killPlayer(engine, ep, -1); }
       const connectedRoster = roster.filter((p) => p.connected !== false);
       if (connectedRoster.length < 2) {
         clearCountdownTimers();
         document.getElementById('countdownOverlay').classList.add('hidden');
         engine.phase = 'match_over';
         const survivor = connectedRoster[0];
-        net.broadcast({
-          type: 'game_end',
-          winnerId: survivor ? survivor.id : null,
-          scores: [...engine.scores],
-          players: publicRoster()
-        });
-        showMultiResult(survivor ? survivor.id : null, true);
+        lastAwards = engine.computeAwards();
+        net.broadcast({ type: 'game_end', winnerId: survivor ? survivor.id : null, scores: [...engine.scores], players: publicRoster(), awards: lastAwards });
+        showMultiResult(survivor ? survivor.id : null, true, lastAwards);
       } else {
         engine.showBanner(`${leaving.name} déconnecté`, `${connectedRoster.length} joueurs restants`, 1.8);
       }
@@ -743,27 +644,26 @@ const Multi = (() => {
     if (phase === 'finished') {
       roster.splice(idx, 1);
       net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-      UI.renderMultiResultBoard(roster, myId, lastWinnerId);
-      updateRematchUi();
+      HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+      HUD.updateRematchUi(roster, myId, false);
       checkAllRematch();
     }
   }
 
-
   function onDisconnect(reason) {
+    stopPublicHeartbeat(false);
     clearCountdownTimers();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
-
     if (phase === 'playing' || phase === 'countdown') {
       engine.phase = 'match_over';
       phase = 'finished';
-      UI.showDisconnectModal(reason || 'Connexion perdue avec la salle.');
+      HUD.showDisconnectModal(reason || 'Connexion perdue avec la salle.');
     } else if (phase === 'finished') {
-      updateRematchUi(true);
+      HUD.updateRematchUi(roster, myId, true);
     } else if (phase === 'lobby') {
-      setLobbyError(reason || 'Connexion perdue.');
-      setLobbyBusy(false);
+      Menus.setRoomError(reason || 'Connexion perdue.');
+      Menus.setRoomBusy(false);
     }
   }
 
@@ -773,61 +673,48 @@ const Multi = (() => {
     clearCountdownTimers();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
-
     phase = 'finished';
     lastWinnerId = winnerId;
-    if (net && net.role === 'host') net.setLocked(false);
-
     if (net && net.role === 'host') {
+      net.setLocked(false);
       roster = roster.filter((p) => p.connected !== false);
       for (const p of roster) p.rematch = false;
       net.broadcast({ type: 'rematch_sync', players: publicRoster() });
     } else {
       for (const p of roster) p.rematch = false;
     }
-
-    UI.showMultiResultModal(roster, myId, winnerId, playerName, awards, !!(net && net.role === 'host'));
-    updateRematchUi(gone || roster.length < 2);
+    HUD.showMultiResultModal(roster, myId, winnerId, playerName, awards, !!(net && net.role === 'host'));
+    HUD.updateRematchUi(roster, myId, gone || roster.length < 2);
   }
 
   function updateLocalName(rawName) {
-    playerName = sanitizeName(rawName, playerName);
-    saveStoredName(BM.NAME_KEY, playerName);
+    setPlayerName(rawName);
     const me = roster.find((p) => p.id === myId);
     if (me) me.name = playerName;
     const ep = engine.players.find((p) => p.id === myId);
     if (ep) ep.name = `${playerName} (Vous)`;
     if (!net || !net.connected) return;
     if (phase === 'finished') {
-      UI.renderMultiResultBoard(roster, myId, lastWinnerId);
-      if (net.role === 'host') {
-        net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-      } else {
-        net.send({ type: 'rename', name: playerName });
-      }
+      HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+      if (net.role === 'host') net.broadcast({ type: 'rematch_sync', players: publicRoster() });
+      else net.send({ type: 'rename', name: playerName });
     }
   }
 
   function rematch() {
     if (!net || !net.connected || phase !== 'finished') return;
     const goNameEl = document.getElementById('goName');
-    if (goNameEl && goNameEl.value.trim()) {
-      playerName = sanitizeName(goNameEl.value, playerName);
-      saveStoredName(BM.NAME_KEY, playerName);
-    }
+    if (goNameEl && goNameEl.value.trim()) setPlayerName(goNameEl.value);
     const me = roster.find((p) => p.id === myId);
-    if (me) {
-      me.name = playerName;
-      me.rematch = true;
-    }
-    UI.renderMultiResultBoard(roster, myId, lastWinnerId);
+    if (me) { me.name = playerName; me.rematch = true; }
+    HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
     if (net.role === 'host') {
       net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-      updateRematchUi();
+      HUD.updateRematchUi(roster, myId, false);
       checkAllRematch();
     } else {
       net.send({ type: 'rematch', name: playerName });
-      updateRematchUi();
+      HUD.updateRematchUi(roster, myId, false);
     }
   }
 
@@ -836,16 +723,8 @@ const Multi = (() => {
     if (roster.every((p) => p.rematch)) beginMatch();
   }
 
-  function updateRematchUi(gone = false) {
-    SharedRoom.updateRematchButton({
-      btnEl: document.getElementById('btn-rematch'),
-      roster,
-      myId,
-      gone
-    });
-  }
-
   function leave() {
+    stopPublicHeartbeat(true);
     clearCountdownTimers();
     resetHooks();
     document.getElementById('countdownOverlay').classList.add('hidden');
@@ -859,26 +738,31 @@ const Multi = (() => {
     lastWinnerId = null;
   }
 
-  function isActive() {
-    return phase === 'countdown' || phase === 'playing' || phase === 'finished';
-  }
+  window.addEventListener('beforeunload', () => {
+    if (roomMeta.isPublic && net && net.role === 'host' && net.roomCode && navigator.sendBeacon) {
+      try {
+        navigator.sendBeacon('/api/bomberman/public/remove', JSON.stringify({ code: net.roomCode }));
+      } catch (e) {}
+    }
+  });
 
-  function isHost() {
-    return !!(net && net.role === 'host');
-  }
+  function isActive() { return phase === 'countdown' || phase === 'playing' || phase === 'finished'; }
+  function isHost() { return !!(net && net.role === 'host'); }
 
   return {
-    openLobby,
-    closeLobby,
+    getPlayerName,
+    setPlayerName,
+    getRoomConfig,
+    getRoomMeta,
+    updateHostConfig,
     createRoom,
-    joinRoom,
+    joinRoomByCode,
+    joinPublicRoom,
     beginMatch,
     rematch,
-    leave,
-    readHostConfigFromUi,
-    applyLobbyPreset,
     returnGroupToLobby,
     sendEmote,
+    leave,
     updateLocalName,
     onHostTick,
     onGuestTick,
@@ -887,4 +771,3 @@ const Multi = (() => {
     isHost
   };
 })();
-

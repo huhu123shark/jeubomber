@@ -1,0 +1,474 @@
+'use strict';
+
+// =========================================================================
+// COMBAT : BOMBES, DÉTONATEUR, EXPLOSIONS, LARGAGES, LOOT & KILLFEED
+// =========================================================================
+
+const Combat = (() => {
+  function tryPlaceBomb(eng, p, tx, ty) {
+    if (tx <= 0 || ty <= 0 || tx >= eng.cols - 1 || ty >= eng.rows - 1) return null;
+    if (eng.grid[ty][tx] !== TILE_EMPTY) return null;
+    if (eng.getBombAt(tx, ty)) return null;
+    if (eng.countActiveBombs(p.id) >= p.maxBombs) return null;
+
+    const passSet = new Set();
+    for (const pl of eng.players) {
+      if (pl.alive && Math.floor(pl.x) === tx && Math.floor(pl.y) === ty) passSet.add(pl.id);
+    }
+
+    const isRemote = !!p.hasRemote;
+    const fuseDur = isRemote ? 8.0 : 2.4;
+    const bomb = {
+      id: eng.nextBombId++,
+      ownerId: p.id,
+      tx, ty,
+      x: tx + 0.5,
+      y: ty + 0.5,
+      fuse: fuseDur,
+      maxFuse: fuseDur,
+      range: eng.getEffectiveRange(p),
+      isRemote,
+      isRevenge: false,
+      passThroughPlayers: passSet
+    };
+
+    eng.bombs.push(bomb);
+    eng.ensureStat(p.id).bombsPlaced++;
+    sfx.playPlace();
+    return bomb;
+  }
+
+  function detonateOldestRemote(eng, p) {
+    let oldest = null;
+    for (const b of eng.bombs) {
+      if (b.ownerId === p.id && b.isRemote && (!oldest || b.id < oldest.id)) oldest = b;
+    }
+    if (oldest) {
+      detonateBomb(eng, oldest);
+      return true;
+    }
+    return false;
+  }
+
+  function throwRevengeBomb(eng, p) {
+    const face = DIRS[p.dir] || DIRS[1];
+    let tx = Math.max(1, Math.min(eng.cols - 2, Math.floor(p.x) + face.dx * 3));
+    let ty = Math.max(1, Math.min(eng.rows - 2, Math.floor(p.y) + face.dy * 3));
+    if (eng.grid[ty][tx] !== TILE_EMPTY) {
+      let found = false;
+      for (let dist = 1; dist <= 4 && !found; dist++) {
+        const cx = Math.max(1, Math.min(eng.cols - 2, Math.floor(p.x) + face.dx * dist));
+        const cy = Math.max(1, Math.min(eng.rows - 2, Math.floor(p.y) + face.dy * dist));
+        if (eng.grid[cy][cx] === TILE_EMPTY && !eng.getBombAt(cx, cy)) {
+          tx = cx; ty = cy; found = true;
+        }
+      }
+      if (!found) return;
+    }
+    p.revengeCooldown = 2.2;
+    eng.thrownBombs.push({
+      id: eng.nextBombId++,
+      ownerId: p.id,
+      sx: p.x, sy: p.y, tx, ty,
+      progress: 0,
+      range: 2
+    });
+    sfx.playThrow();
+  }
+
+  function updateThrownBombs(eng, dt) {
+    for (let i = eng.thrownBombs.length - 1; i >= 0; i--) {
+      const tb = eng.thrownBombs[i];
+      tb.progress += dt / 0.45;
+      if (tb.progress >= 1) {
+        eng.thrownBombs.splice(i, 1);
+        if (eng.grid[tb.ty][tb.tx] === TILE_EMPTY && !eng.getBombAt(tb.tx, tb.ty)) {
+          const passSet = new Set();
+          for (const pl of eng.players) {
+            if (pl.alive && Math.floor(pl.x) === tb.tx && Math.floor(pl.y) === tb.ty) passSet.add(pl.id);
+          }
+          eng.bombs.push({
+            id: tb.id, ownerId: tb.ownerId, tx: tb.tx, ty: tb.ty,
+            x: tb.tx + 0.5, y: tb.ty + 0.5,
+            fuse: 1.55, maxFuse: 1.55, range: tb.range,
+            isRemote: false, isRevenge: true,
+            passThroughPlayers: passSet
+          });
+          sfx.playBounce();
+        }
+      }
+    }
+  }
+
+  function updateBombs(eng, dt) {
+    const toDetonate = [];
+    for (const b of eng.bombs) {
+      b.fuse -= dt;
+      if (b.fuse <= 0) toDetonate.push(b);
+    }
+    for (const b of toDetonate) {
+      if (eng.bombs.includes(b)) detonateBomb(eng, b);
+    }
+  }
+
+  function detonateBomb(eng, bomb) {
+    const idx = eng.bombs.indexOf(bomb);
+    if (idx === -1) return;
+    eng.bombs.splice(idx, 1);
+
+    const mapSpan = Math.min(eng.cols, eng.rows) - 2;
+    const isNuke = bomb.range >= mapSpan;
+    sfx.playExplode(isNuke);
+
+    if (isNuke) {
+      eng.triggerImpact(0.055, 0.5, 6.0);
+      eng.pushKillFeed('☢️ EXPLOSION NUCLÉAIRE !', '#facc15');
+    } else {
+      eng.shakeTimer = Math.max(eng.shakeTimer, 0.12);
+      eng.shakeAmp = Math.max(eng.shakeAmp, 2.5);
+    }
+
+    const blastCells = [{ tx: bomb.tx, ty: bomb.ty, dirX: 0, dirY: 0, isCenter: true }];
+    for (const d of DIRS) {
+      for (let step = 1; step <= bomb.range; step++) {
+        const tx = bomb.tx + d.dx * step;
+        const ty = bomb.ty + d.dy * step;
+        if (tx < 0 || ty < 0 || tx >= eng.cols || ty >= eng.rows) break;
+        const cell = eng.grid[ty][tx];
+        if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
+        blastCells.push({ tx, ty, dirX: d.dx, dirY: d.dy, isCenter: false });
+        if (cell === TILE_SOFT) break;
+      }
+    }
+
+    for (const c of blastCells) {
+      if (eng.grid[c.ty][c.tx] === TILE_SOFT) destroySoftBlock(eng, c.tx, c.ty);
+
+      const chainMode = eng.config.chainMode || 'all';
+      if (chainMode !== 'off') {
+        for (const other of eng.bombs) {
+          if (other.tx === c.tx && other.ty === c.ty) {
+            if (chainMode === 'enemies' && other.ownerId === bomb.ownerId) continue;
+            other.fuse = Math.min(other.fuse, 0.07);
+          }
+        }
+      }
+
+      for (let k = eng.items.length - 1; k >= 0; k--) {
+        const it = eng.items[k];
+        if (it.tx === c.tx && it.ty === c.ty && it.graceTimer <= 0) {
+          eng.spawnBurst(it.tx + 0.5, it.ty + 0.5, '#fbbf24', 8);
+          eng.items.splice(k, 1);
+        }
+      }
+
+      eng.addScorch(c.tx, c.ty);
+
+      eng.flames.push({
+        tx: c.tx, ty: c.ty,
+        originX: bomb.tx + 0.5, originY: bomb.ty + 0.5,
+        dirX: c.dirX, dirY: c.dirY, isCenter: c.isCenter,
+        color: isNuke ? 'nuke' : (bomb.isRevenge ? 'revenge' : 'orange'),
+        ownerId: bomb.ownerId, isRevenge: !!bomb.isRevenge,
+        timer: 0.42, maxTimer: 0.42
+      });
+    }
+
+    eng.spawnBurst(bomb.tx + 0.5, bomb.ty + 0.5, isNuke ? '#a3e635' : '#fb923c', isNuke ? 22 : 12);
+  }
+
+  function destroySoftBlock(eng, tx, ty) {
+    eng.grid[ty][tx] = TILE_EMPTY;
+    eng.spawnBurst(tx + 0.5, ty + 0.5, '#b45309', 9);
+    const hidden = eng.hiddenItems[ty][tx];
+    if (hidden) {
+      eng.hiddenItems[ty][tx] = null;
+      eng.items.push({ id: eng.nextItemId++, tx, ty, type: hidden, graceTimer: 0.48, anim: 0 });
+    }
+  }
+
+  function updateFlames(eng, dt) {
+    for (let i = eng.flames.length - 1; i >= 0; i--) {
+      const f = eng.flames[i];
+      f.timer -= dt;
+      if (f.timer <= 0) {
+        eng.flames.splice(i, 1);
+        continue;
+      }
+      if (f.timer > 0.06) {
+        for (const p of eng.players) {
+          if (!p.alive || p.invulnTimer > 0) continue;
+          if (Math.abs(p.x - (f.tx + 0.5)) < 0.58 && Math.abs(p.y - (f.ty + 0.5)) < 0.58) {
+            if (p.shield) {
+              p.shield = false;
+              p.invulnTimer = 1.1;
+              sfx.playShield();
+              eng.spawnBurst(p.x, p.y, '#38bdf8', 18);
+              eng.addFloatingText(p.x, p.y - 0.55, '🛡️ BOUCLIER BRISÉ !', '#38bdf8');
+              continue;
+            }
+            const ox = f.originX !== undefined ? f.originX : (f.tx + 0.5);
+            const oy = f.originY !== undefined ? f.originY : (f.ty + 0.5);
+            killPlayer(eng, p, f.ownerId, Math.hypot(p.x - ox, p.y - oy), !!f.isRevenge);
+          }
+        }
+      }
+    }
+  }
+
+  function dropLootOnDeath(eng, victim) {
+    const drops = [];
+    const baseB = eng.config.startBombs || 1;
+    const baseR = eng.config.startRange || 1;
+    const baseS = eng.config.startSpeed || 1;
+    for (let i = 0; i < Math.min(2, Math.max(0, victim.maxBombs - baseB)); i++) drops.push('bomb_up');
+    for (let i = 0; i < Math.min(2, Math.max(0, victim.fire - baseR)); i++) drops.push('range_up');
+    for (let i = 0; i < Math.min(1, Math.max(0, victim.speedLevel - baseS)); i++) drops.push('speed_up');
+    if (victim.hasRemote) drops.push('remote');
+    if (drops.length === 0) return;
+
+    const vtx = Math.floor(victim.x);
+    const vty = Math.floor(victim.y);
+    const slots = [];
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const tx = vtx + dx;
+        const ty = vty + dy;
+        if (tx <= 0 || ty <= 0 || tx >= eng.cols - 1 || ty >= eng.rows - 1) continue;
+        if (eng.grid[ty][tx] !== TILE_EMPTY) continue;
+        if (eng.items.some((it) => it.tx === tx && it.ty === ty)) continue;
+        slots.push({ tx, ty });
+      }
+    }
+    for (let i = slots.length - 1; i > 0; i--) {
+      const j = Math.floor(eng.rng() * (i + 1));
+      const tmp = slots[i]; slots[i] = slots[j]; slots[j] = tmp;
+    }
+    const count = Math.min(4, drops.length, slots.length);
+    for (let i = 0; i < count; i++) {
+      eng.items.push({ id: eng.nextItemId++, tx: slots[i].tx, ty: slots[i].ty, type: drops[i], graceTimer: 0.9, anim: 0 });
+    }
+  }
+
+  function killPlayer(eng, victim, killerId, deathDist = 0, viaRevenge = false) {
+    if (!victim.alive) return;
+    victim.alive = false;
+    victim.curse = null;
+    victim.curseTimer = 0;
+    victim.shield = false;
+
+    for (const b of eng.bombs) {
+      if (b.ownerId === victim.id && b.isRemote) {
+        b.isRemote = false;
+        b.fuse = Math.min(b.fuse, 0.8);
+      }
+    }
+
+    if (eng.tick > eng.lastDeathTick) {
+      eng.lastDeathTick = eng.tick;
+      eng.lastDeathCandidates = [{ player: victim, dist: deathDist }];
+    } else if (eng.tick === eng.lastDeathTick) {
+      eng.lastDeathCandidates.push({ player: victim, dist: deathDist });
+    }
+
+    dropLootOnDeath(eng, victim);
+
+    const killer = eng.players.find((pl) => pl.id === killerId);
+    const vStat = eng.ensureStat(victim.id);
+    if (killerId === victim.id) {
+      vStat.selfKills++;
+      eng.addFloatingText(victim.x, victim.y - 0.55, 'AUTO-FRAG 💀', '#f87171');
+      eng.pushKillFeed(`💀 ${victim.name} s'est auto-explosé !`, '#f87171');
+    } else if (killer) {
+      eng.ensureStat(killer.id).kills++;
+      if (!eng.firstBloodDone) {
+        eng.firstBloodDone = true;
+        eng.pushKillFeed(`🩸 PREMIER SANG : ${killer.name} → ${victim.name}`, '#fbbf24');
+      } else {
+        eng.pushKillFeed(`💥 ${killer.name} élimine ${victim.name}`, '#f8fafc');
+      }
+      const rec = eng.multiKillMap.get(killer.id) || { count: 0, timer: 1.2 };
+      rec.count++;
+      rec.timer = 1.2;
+      eng.multiKillMap.set(killer.id, rec);
+      if (rec.count === 2) {
+        eng.showBanner('DOUBLE K.O. !', killer.name, 1.3);
+        eng.pushKillFeed(`🔥 DOUBLE K.O. par ${killer.name} !`, '#fb923c');
+      } else if (rec.count >= 3) {
+        eng.showBanner('MÉGA K.O. !', `${killer.name} (${rec.count}×)`, 1.5);
+        eng.pushKillFeed(`⚡ MÉGA K.O. (${rec.count}×) par ${killer.name} !`, '#facc15');
+      }
+
+      if (viaRevenge && killer.revenge && !eng.hurryTriggered) {
+        killer.revenge = false;
+        killer.alive = true;
+        killer.x = Math.floor(victim.x) + 0.5;
+        killer.y = Math.floor(victim.y) + 0.5;
+        killer.invulnTimer = 1.6;
+        killer.maxBombs = Math.max(1, eng.config.startBombs || 1);
+        killer.fire = Math.max(1, eng.config.startRange || 1);
+        killer.speedLevel = Math.max(1, eng.config.startSpeed || 1);
+        eng.ensureStat(killer.id).revengeKills++;
+        eng.showBanner('👻 VENGEANCE !', `${killer.name} revient dans l'arène !`, 1.5);
+        eng.pushKillFeed(`👻 ${killer.name} revient grâce à sa vengeance !`, '#f97316');
+      }
+    } else {
+      eng.pushKillFeed(`🪨 ${victim.name} écrasé par la mort subite`, '#94a3b8');
+    }
+
+    sfx.playDeath();
+    eng.triggerImpact(0.045, 0.35, 4.0);
+    eng.spawnBurst(victim.x, victim.y, PLAYER_PALETTES[victim.colorIndex].body, 22);
+    eng.addFloatingText(victim.x, victim.y - 0.45, 'K.O. !', '#ef4444');
+    eng.emitEvent('player_killed', { victimId: victim.id, killerId });
+
+    const aliveLeft = eng.players.filter((pl) => pl.alive).length;
+    if (eng.config.enableRevenge && !eng.hurryTriggered && aliveLeft >= 2) {
+      PlayerPhysics.enterRevengeMode(eng, victim);
+    }
+  }
+
+  function checkItemPickup(eng, p, tx, ty) {
+    for (let i = eng.items.length - 1; i >= 0; i--) {
+      const it = eng.items[i];
+      if (it.tx === tx && it.ty === ty) {
+        eng.items.splice(i, 1);
+        applyItem(eng, p, it.type);
+        break;
+      }
+    }
+  }
+
+  function applyItem(eng, p, type) {
+    const def = ITEM_DEFS[type];
+    if (!def) return;
+    eng.ensureStat(p.id).itemsPicked++;
+
+    if (type === 'bomb_up') {
+      p.maxBombs = Math.min(BM.MAX_BOMBS, p.maxBombs + 1);
+      sfx.playPickup(true);
+      eng.addFloatingText(p.x, p.y - 0.55, def.label, '#7dd3fc');
+    } else if (type === 'range_up') {
+      const mapMaxRange = Math.max(BM.MAX_RANGE, Math.max(eng.cols, eng.rows) - 2);
+      p.fire = Math.min(mapMaxRange, p.fire + 1);
+      sfx.playPickup(true);
+      eng.addFloatingText(p.x, p.y - 0.55, def.label, '#fb923c');
+    } else if (type === 'speed_up') {
+      p.speedLevel = Math.min(BM.MAX_SPEED, (p.speedLevel || 1) + 1);
+      sfx.playPickup(true);
+      eng.addFloatingText(p.x, p.y - 0.55, '👟 Vitesse +', '#4ade80');
+    } else if (type === 'shield') {
+      p.shield = true;
+      sfx.playShield();
+      eng.addFloatingText(p.x, p.y - 0.55, '🛡️ Bouclier !', '#38bdf8');
+    } else if (type === 'remote') {
+      p.hasRemote = true;
+      sfx.playPickup(true);
+      eng.addFloatingText(p.x, p.y - 0.55, '⚡ Détonateur !', '#a3e635');
+    } else if (type === 'skull') {
+      const cKey = CURSE_KEYS[Math.floor(eng.rng() * CURSE_KEYS.length)];
+      p.curse = cKey;
+      p.curseTimer = 9.0;
+      p.curseTransferCd = 0.6;
+      sfx.playPickup(false);
+      eng.addFloatingText(p.x, p.y - 0.55, `💀 ${CURSE_DEFS[cKey].label}`, '#d8b4fe');
+    }
+    eng.emitEvent('powerup_pickup', { playerId: p.id, item: type });
+  }
+
+  function updateAirdrops(eng, dt) {
+    for (let i = eng.airdrops.length - 1; i >= 0; i--) {
+      const ad = eng.airdrops[i];
+      ad.progress += dt / 1.1;
+      if (ad.progress >= 1) {
+        eng.airdrops.splice(i, 1);
+        if (eng.grid[ad.ty][ad.tx] === TILE_EMPTY) {
+          eng.items.push({ id: eng.nextItemId++, tx: ad.tx, ty: ad.ty, type: ad.itemType, graceTimer: 0.7, anim: 0 });
+          sfx.playBounce();
+          eng.spawnBurst(ad.tx + 0.5, ad.ty + 0.5, '#fbbf24', 16);
+          eng.addFloatingText(ad.tx + 0.5, ad.ty + 0.1, ITEM_DEFS[ad.itemType].label, '#fde047');
+        }
+      }
+    }
+    eng.airdropTimer -= dt;
+    if (eng.airdropTimer <= 0) {
+      eng.airdropTimer = 22;
+      spawnCenterAirdrop(eng);
+    }
+  }
+
+  function spawnCenterAirdrop(eng) {
+    const cx = Math.floor(eng.cols / 2);
+    const cy = Math.floor(eng.rows / 2);
+    const cands = [];
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const tx = cx + dx;
+        const ty = cy + dy;
+        if (tx <= 0 || ty <= 0 || tx >= eng.cols - 1 || ty >= eng.rows - 1) continue;
+        if (eng.grid[ty][tx] !== TILE_EMPTY || eng.getBombAt(tx, ty)) continue;
+        if (eng.items.some((it) => it.tx === tx && it.ty === ty)) continue;
+        cands.push({ tx, ty });
+      }
+    }
+    if (cands.length === 0) return;
+    const pick = cands[Math.floor(eng.rng() * cands.length)];
+    const pool = ['shield', 'remote', 'speed_up', 'bomb_up', 'range_up'];
+    eng.airdrops.push({
+      id: eng.nextItemId++, tx: pick.tx, ty: pick.ty,
+      progress: 0, itemType: pool[Math.floor(eng.rng() * pool.length)]
+    });
+    sfx.playPickup(true);
+    eng.pushKillFeed('📦 Largage mystère au centre !', '#fbbf24');
+  }
+
+  function updateSuddenDeath(eng, dt) {
+    for (let i = eng.fallingBlocks.length - 1; i >= 0; i--) {
+      const fb = eng.fallingBlocks[i];
+      fb.progress += dt / 0.22;
+      if (fb.progress >= 1) {
+        eng.fallingBlocks.splice(i, 1);
+        placePressureBlock(eng, fb.x, fb.y);
+      }
+    }
+    if (eng.suddenDeathQueue.length === 0) return;
+    eng.suddenDeathTimer -= dt;
+    if (eng.suddenDeathTimer <= 0) {
+      eng.suddenDeathTimer = eng.timeRemaining <= 0 ? 0.12 : 0.28;
+      const batch = eng.suddenDeathQueue.shift();
+      for (const c of batch) {
+        if (eng.grid[c.y][c.x] === TILE_HARD || eng.grid[c.y][c.x] === TILE_PRESSURE) continue;
+        eng.fallingBlocks.push({ x: c.x, y: c.y, progress: 0 });
+      }
+    }
+  }
+
+  function placePressureBlock(eng, tx, ty) {
+    eng.grid[ty][tx] = TILE_PRESSURE;
+    eng.hiddenItems[ty][tx] = null;
+    sfx.playPressure();
+    eng.shakeTimer = Math.max(eng.shakeTimer, 0.06);
+    eng.shakeAmp = Math.max(eng.shakeAmp, 1.8);
+    eng.items = eng.items.filter((it) => !(it.tx === tx && it.ty === ty));
+    eng.bombs = eng.bombs.filter((b) => !(b.tx === tx && b.ty === ty));
+    for (const p of eng.players) {
+      if (p.alive && Math.floor(p.x) === tx && Math.floor(p.y) === ty) {
+        killPlayer(eng, p, -1, Math.hypot(p.x - (tx + 0.5), p.y - (ty + 0.5)));
+      }
+    }
+  }
+
+  return {
+    tryPlaceBomb,
+    detonateOldestRemote,
+    throwRevengeBomb,
+    updateThrownBombs,
+    updateBombs,
+    detonateBomb,
+    updateFlames,
+    killPlayer,
+    checkItemPickup,
+    updateAirdrops,
+    updateSuddenDeath
+  };
+})();

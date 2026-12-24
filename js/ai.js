@@ -1,19 +1,14 @@
 'use strict';
 
 // =========================================================================
-// INTELLIGENCE ARTIFICIELLE (PARTIES SOLO CONTRE BOTS)
+// INTELLIGENCE ARTIFICIELLE (BOTS ARÈNE + CHARIOT VENGEANCE + DÉTONATEUR)
 // =========================================================================
 
 const BombermanAI = (() => {
   function buildDangerMap(engine) {
     const danger = Array.from({ length: engine.rows }, () => new Uint8Array(engine.cols));
-
-    for (const f of engine.flames) {
-      if (danger[f.ty]) danger[f.ty][f.tx] = 2;
-    }
-    for (const fb of engine.fallingBlocks) {
-      if (danger[fb.y]) danger[fb.y][fb.x] = 2;
-    }
+    for (const f of engine.flames) if (danger[f.ty]) danger[f.ty][f.tx] = 2;
+    for (const fb of engine.fallingBlocks) if (danger[fb.y]) danger[fb.y][fb.x] = 2;
 
     for (const b of engine.bombs) {
       const bx = b.tx;
@@ -37,8 +32,9 @@ const BombermanAI = (() => {
   function canEscapeBombAt(engine, p, bx, by, baseDanger) {
     const simDanger = baseDanger.map((row) => Uint8Array.from(row));
     simDanger[by][bx] = 1;
+    const range = engine.getEffectiveRange(p);
     for (const d of DIRS) {
-      for (let s = 1; s <= p.fire; s++) {
+      for (let s = 1; s <= range; s++) {
         const nx = bx + d.dx * s;
         const ny = by + d.dy * s;
         if (nx < 0 || ny < 0 || nx >= engine.cols || ny >= engine.rows) break;
@@ -59,9 +55,7 @@ const BombermanAI = (() => {
         const nx = c.x + d.dx;
         const ny = c.y + d.dy;
         const k = `${nx},${ny}`;
-        if (visited.has(k)) continue;
-        if (engine.isTileSolidForWalk(nx, ny, p)) continue;
-        if (baseDanger[ny][nx] === 2) continue;
+        if (visited.has(k) || engine.isTileSolidForWalk(nx, ny, p) || baseDanger[ny][nx] === 2) continue;
         visited.add(k);
         q.push({ x: nx, y: ny, dist: c.dist + 1 });
       }
@@ -109,7 +103,7 @@ const BombermanAI = (() => {
         if (isSafe && !bestAttack && cur.dist <= 6) {
           const nearSoft = DIRS.some((d) => engine.grid[cur.y + d.dy] && engine.grid[cur.y + d.dy][cur.x + d.dx] === TILE_SOFT);
           const nearEnemy = engine.players.some(
-            (o) => o.alive && o.id !== p.id && Math.hypot(o.x - (cur.x + 0.5), o.y - (cur.y + 0.5)) <= (p.fire + 0.5)
+            (o) => o.alive && o.id !== p.id && Math.hypot(o.x - (cur.x + 0.5), o.y - (cur.y + 0.5)) <= (engine.getEffectiveRange(p) + 0.5)
           );
           if (nearEnemy || nearSoft) bestAttack = cur;
         }
@@ -118,9 +112,7 @@ const BombermanAI = (() => {
           const nx = cur.x + d.dx;
           const ny = cur.y + d.dy;
           const key = `${nx},${ny}`;
-          if (visited.has(key)) continue;
-          if (engine.isTileSolidForWalk(nx, ny, p)) continue;
-          if (danger[ny][nx] === 2) continue;
+          if (visited.has(key) || engine.isTileSolidForWalk(nx, ny, p) || danger[ny][nx] === 2) continue;
           if (danger[ty][tx] === 0 && danger[ny][nx] === 1) continue;
           visited.add(key);
           queue.push({ x: nx, y: ny, firstStep: cur.firstStep || d, dist: cur.dist + 1 });
@@ -135,9 +127,7 @@ const BombermanAI = (() => {
         p.aiGoal = { x: tx + bestItem.firstStep.dx, y: ty + bestItem.firstStep.dy };
       } else if (bestAttack) {
         if (bestAttack.dist === 0) {
-          if (canEscapeBombAt(engine, p, tx, ty, danger)) {
-            p.aiWantBomb = true;
-          }
+          if (canEscapeBombAt(engine, p, tx, ty, danger)) p.aiWantBomb = true;
           p.aiGoal = null;
         } else if (bestAttack.firstStep) {
           p.aiGoal = { x: tx + bestAttack.firstStep.dx, y: ty + bestAttack.firstStep.dy };
@@ -158,10 +148,9 @@ const BombermanAI = (() => {
       p.aiWantBomb = false;
     }
 
-    // Si le bot a un détonateur et qu'une de ses bombes télécommandées ne le menace pas, la déclencher dès qu'il est en sécurité
     if (p.hasRemote && danger[ty][tx] === 0) {
-      const hasReady = engine.bombs.some((b) => b.ownerId === p.id && b.isRemote && b.fuse < 7.2);
-      if (hasReady) out.btnB = true;
+      const ready = engine.bombs.some((b) => b.ownerId === p.id && b.isRemote && b.fuse < 7.2);
+      if (ready) out.btnB = true;
     }
 
     const goalX = p.aiGoal ? p.aiGoal.x : tx;
@@ -174,5 +163,21 @@ const BombermanAI = (() => {
     return out;
   }
 
-  return { computeInput };
+  function computeRevengeInput(engine, p) {
+    const out = emptyInput();
+    const target = engine.players.find((pl) => pl.alive);
+    if (!target) return out;
+    const minY = 0.5;
+    const maxY = engine.rows - 0.5;
+    if (p.y <= minY + 0.05 || p.y >= maxY - 0.05) {
+      if (Math.abs(target.x - p.x) > 0.6) out.dx = Math.sign(target.x - p.x);
+      else if (p.revengeCooldown <= 0) out.btnA = true;
+    } else {
+      if (Math.abs(target.y - p.y) > 0.6) out.dy = Math.sign(target.y - p.y);
+      else if (p.revengeCooldown <= 0) out.btnA = true;
+    }
+    return out;
+  }
+
+  return { computeInput, computeRevengeInput };
 })();

@@ -1,0 +1,696 @@
+'use strict';
+
+// =========================================================================
+// MOTEUR PRINCIPAL BOMBERMAN (BOUCLE 60 HZ, ÉTAT & SYNC COMPACTE)
+// =========================================================================
+
+class BombermanEngine {
+  constructor() {
+    this.config = {
+      playerCount: 4,
+      setsToWin: 3,
+      timeLimit: 120,
+      aiDifficulty: 'normal',
+      randomPositions: false,
+      mapType: 'classic',
+      chainMode: 'all',
+      preset: 'classic',
+      startBombs: 1,
+      startRange: 1,
+      startSpeed: 1,
+      enableSkulls: true,
+      enableRevenge: true,
+      enableAirdrops: true,
+      seed: Date.now() >>> 0
+    };
+
+    this.networkMode = false;
+    this.isHost = true;
+    this.localPlayerId = 0;
+    this.inputListeners = [];
+    this.eventListeners = [];
+    this.remoteInputState = new Map();
+    this.onMatchEnd = null;
+    this.onVisualEvent = null;
+
+    this.rng = createRNG(this.config.seed);
+    this.tick = 0;
+    this.phase = 'menu';
+    this.phaseTimer = 0;
+    this.roundNumber = 1;
+
+    this.cols = 13;
+    this.rows = 11;
+    this.grid = [];
+    this.hiddenItems = [];
+    this.items = [];
+    this.players = [];
+    this.bombs = [];
+    this.thrownBombs = [];
+    this.flames = [];
+    this.scorches = [];
+    this.airdrops = [];
+    this.particles = [];
+    this.confetti = [];
+    this.floatingTexts = [];
+    this.killFeed = [];
+    this.scores = [];
+    this.matchStats = new Map();
+    this.roster = null;
+
+    this.timeRemaining = 120;
+    this.hurryTriggered = false;
+    this.suddenDeathQueue = [];
+    this.suddenDeathTimer = 0;
+    this.airdropTimer = 20;
+    this.fallingBlocks = [];
+    this.shakeTimer = 0;
+    this.shakeAmp = 0;
+    this.hitstopTimer = 0;
+    this.flashAlpha = 0;
+    this.winDelayTimer = 0;
+    this.lastDeathTick = -1;
+    this.lastDeathCandidates = [];
+    this.roundWinnerId = null;
+    this.firstBloodDone = false;
+    this.multiKillMap = new Map();
+    this.nextBombId = 1;
+    this.nextItemId = 1;
+    this.nextFeedId = 1;
+
+    this.bannerText = '';
+    this.bannerSub = '';
+    this.bannerTimer = 0;
+  }
+
+  emitEvent(type, payload) {
+    for (const fn of this.eventListeners) {
+      try { fn({ type, tick: this.tick, ...payload }); } catch (err) { console.error(err); }
+    }
+  }
+
+  showBanner(main, sub = '', duration = 1.6) {
+    this.bannerText = main;
+    this.bannerSub = sub;
+    this.bannerTimer = duration;
+  }
+
+  ensureStat(playerId) {
+    let st = this.matchStats.get(playerId);
+    if (!st) {
+      st = { bombsPlaced: 0, kills: 0, selfKills: 0, itemsPicked: 0, revengeKills: 0, cursesPassed: 0, roundsWon: 0 };
+      this.matchStats.set(playerId, st);
+    }
+    return st;
+  }
+
+  pushKillFeed(text, color = '#f8fafc', fromRemote = false) {
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['kf', text, color]);
+    }
+    this.killFeed.unshift({ id: this.nextFeedId++, text, color, timer: 4.5, maxTimer: 4.5 });
+    if (this.killFeed.length > 4) this.killFeed.length = 4;
+  }
+
+  triggerEmote(playerId, emoji, fromRemote = false) {
+    const p = this.players.find((pl) => pl.id === playerId);
+    if (!p) return;
+    p.emote = emoji;
+    p.emoteTimer = 2.3;
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['em', playerId, emoji]);
+    }
+  }
+
+  triggerImpact(hitstop = 0.045, flash = 0.45, shakeAmp = 4.5, fromRemote = false) {
+    this.hitstopTimer = Math.max(this.hitstopTimer, hitstop);
+    this.flashAlpha = Math.max(this.flashAlpha, flash);
+    this.shakeTimer = Math.max(this.shakeTimer, 0.18);
+    this.shakeAmp = Math.max(this.shakeAmp, shakeAmp);
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['imp', +hitstop.toFixed(3), +flash.toFixed(2), +shakeAmp.toFixed(1)]);
+    }
+  }
+
+  configureMatch(opts = {}) {
+    const presetKey = opts.preset || this.config.preset || 'classic';
+    const presetDef = GAME_PRESETS[presetKey] || GAME_PRESETS.classic;
+    Object.assign(this.config, {
+      startBombs: presetDef.startBombs,
+      startRange: presetDef.startRange,
+      startSpeed: presetDef.startSpeed
+    }, opts);
+    this.roster = Array.isArray(opts.roster) ? opts.roster : null;
+    this.roundNumber = 1;
+    const count = this.roster ? this.roster.length : this.config.playerCount;
+    this.scores = new Array(count).fill(0);
+    this.matchStats.clear();
+    this.remoteInputState.clear();
+    this.startRound(this.config.seed, !!opts.startInCountdown);
+  }
+
+  startRound(roundSeed = null, startInCountdown = false) {
+    const seed = roundSeed !== null ? roundSeed : ((this.config.seed + this.roundNumber * 7919) >>> 0);
+    this.rng = createRNG(seed);
+    this.tick = 0;
+    this.phase = startInCountdown ? 'countdown' : 'intro';
+    this.phaseTimer = 1.65;
+    this.timeRemaining = this.config.timeLimit;
+    this.hurryTriggered = false;
+    this.suddenDeathTimer = 0;
+    this.airdropTimer = this.config.timeLimit <= 45 ? 10 : 20;
+    this.winDelayTimer = 0;
+    this.lastDeathTick = -1;
+    this.lastDeathCandidates = [];
+    this.roundWinnerId = null;
+    this.firstBloodDone = false;
+    this.multiKillMap.clear();
+    this.fallingBlocks = [];
+    this.bombs = [];
+    this.thrownBombs = [];
+    this.flames = [];
+    this.scorches = [];
+    this.airdrops = [];
+    this.items = [];
+    this.particles = [];
+    this.confetti = [];
+    this.floatingTexts = [];
+    this.killFeed = [];
+    this.hitstopTimer = 0;
+    this.flashAlpha = 0;
+    this.nextBombId = 1;
+    this.nextItemId = 1;
+
+    const count = this.roster ? this.roster.length : this.config.playerCount;
+    const size = MapGen.getMapSize(count);
+    this.cols = size.cols;
+    this.rows = size.rows;
+
+    const arena = MapGen.generateArena(this.cols, this.rows, count, this.config, this.rng);
+    this.grid = arena.grid;
+    this.hiddenItems = arena.hiddenItems;
+    this.suddenDeathQueue = arena.suddenDeathQueue;
+
+    const startBombs = Math.max(1, Math.min(BM.MAX_BOMBS, this.config.startBombs || 1));
+    const startRange = Math.max(1, this.config.startRange || 1);
+    const startSpeed = Math.max(1, Math.min(BM.MAX_SPEED, this.config.startSpeed || 1));
+
+    this.players = [];
+    for (let i = 0; i < count; i++) {
+      const r = this.roster ? this.roster[i] : null;
+      const colorIndex = r ? (r.colorIndex % PLAYER_PALETTES.length) : (i % PLAYER_PALETTES.length);
+      const sp = arena.spawns[i];
+      const isBot = r ? !!r.isBot : (!this.networkMode && i !== this.localPlayerId);
+      const isRemote = r ? !!r.isRemote : (this.networkMode && i !== this.localPlayerId);
+      const disconnected = !!(r && r.disconnected);
+      const pid = r ? r.id : i;
+      this.ensureStat(pid);
+
+      this.players.push({
+        id: pid, slot: i,
+        name: r ? r.name : (i === this.localPlayerId ? `J${i + 1} (Vous)` : (isBot ? `CPU ${i + 1}` : `J${i + 1}`)),
+        colorIndex, isBot, isRemote, disconnected,
+        x: sp.x + 0.5, y: sp.y + 0.5, targetX: sp.x + 0.5, targetY: sp.y + 0.5,
+        dir: sp.y < this.rows / 2 ? 1 : 0,
+        alive: !disconnected, revenge: false, revengeCooldown: 0,
+        invulnTimer: 0, stunTimer: 0, animTime: 0, moving: false,
+        maxBombs: startBombs, fire: startRange, speedLevel: startSpeed,
+        shield: false, hasRemote: false,
+        curse: null, curseTimer: 0, curseTransferCd: 0,
+        iceVx: 0, iceVy: 0, iceSlide: 0,
+        emote: '', emoteTimer: 0,
+        prevA: false, prevB: false,
+        aiDecisionTimer: 0, aiGoal: null, aiWantBomb: false
+      });
+    }
+
+    if (!startInCountdown) this.showBanner(`MANCHE ${this.roundNumber}`, 'PRÊT...', 1.5);
+    else this.bannerTimer = 0;
+    this.emitEvent('round_start', { round: this.roundNumber, seed });
+  }
+
+  setRemoteInput(playerId, packet) {
+    const clean = {
+      dx: Math.max(-1, Math.min(1, Number(packet.dx) || 0)),
+      dy: Math.max(-1, Math.min(1, Number(packet.dy) || 0)),
+      lastAxis: packet.lastAxis === 'y' ? 'y' : 'x',
+      btnA: !!packet.btnA,
+      btnB: !!packet.btnB
+    };
+    let entry = this.remoteInputState.get(playerId);
+    if (!entry) {
+      entry = { current: emptyInput(), latched: { btnA: false, btnB: false } };
+      this.remoteInputState.set(playerId, entry);
+    }
+    if (clean.btnA && !entry.current.btnA) entry.latched.btnA = true;
+    if (clean.btnB && !entry.current.btnB) entry.latched.btnB = true;
+    entry.current = clean;
+  }
+
+  consumeRemoteInput(playerId) {
+    const entry = this.remoteInputState.get(playerId);
+    if (!entry) return emptyInput();
+    const out = {
+      ...entry.current,
+      btnA: entry.current.btnA || entry.latched.btnA,
+      btnB: entry.current.btnB || entry.latched.btnB
+    };
+    entry.latched.btnA = false;
+    entry.latched.btnB = false;
+    return out;
+  }
+
+  getPlayerSpeed(p) {
+    if (!p) return 3.4;
+    if (p.curse === 'turbo') return 6.2;
+    if (p.curse === 'slow') return 1.85;
+    const lvl = Math.max(1, Math.min(BM.MAX_SPEED, p.speedLevel || 1));
+    return 3.4 + (lvl - 1) * 0.45;
+  }
+
+  getEffectiveRange(p) {
+    return p.curse === 'micro' ? 1 : p.fire;
+  }
+
+  isTileSolidForWalk(tx, ty, player) {
+    if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) return true;
+    const cell = this.grid[ty][tx];
+    if (cell === TILE_HARD || cell === TILE_SOFT || cell === TILE_PRESSURE) return true;
+    for (const b of this.bombs) {
+      if (b.tx === tx && b.ty === ty) {
+        if (b.passThroughPlayers && b.passThroughPlayers.has(player.id)) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getBombAt(tx, ty) {
+    for (const b of this.bombs) if (b.tx === tx && b.ty === ty) return b;
+    return null;
+  }
+
+  countActiveBombs(playerId) {
+    let c = 0;
+    for (const b of this.bombs) if (b.ownerId === playerId) c++;
+    return c;
+  }
+
+  hasRemoteBombsOut(playerId) {
+    return this.bombs.some((b) => b.ownerId === playerId && b.isRemote);
+  }
+
+  step(localInput) {
+    if (this.networkMode && !this.isHost) {
+      this.stepGuestVisuals(FIXED_DT);
+      return;
+    }
+    this.tick++;
+
+    if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - FIXED_DT);
+    if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - FIXED_DT);
+    if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - FIXED_DT * 2.6);
+    this.updateKillFeed(FIXED_DT);
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - FIXED_DT);
+      this.updateParticles(FIXED_DT * 0.25);
+      return;
+    }
+
+    if (this.phase === 'menu' || this.phase === 'match_over' || this.phase === 'countdown') {
+      this.updateParticles(FIXED_DT);
+      this.updateConfetti(FIXED_DT);
+      return;
+    }
+
+    if (this.phase === 'intro') {
+      this.phaseTimer -= FIXED_DT;
+      if (this.phaseTimer <= 0.45 && this.bannerSub !== 'GO !') this.showBanner('GO !', '', 0.65);
+      if (this.phaseTimer <= 0) this.phase = 'playing';
+      return;
+    }
+
+    if (this.phase === 'round_over') {
+      this.phaseTimer -= FIXED_DT;
+      Combat.updateFlames(this, FIXED_DT);
+      this.updateParticles(FIXED_DT);
+      this.updateConfetti(FIXED_DT);
+      this.updateFloatingTexts(FIXED_DT);
+      if (this.phaseTimer <= 0) {
+        const maxScore = Math.max(...this.scores);
+        if (maxScore >= this.config.setsToWin) {
+          this.phase = 'match_over';
+          const winnerIdx = this.scores.indexOf(maxScore);
+          this.emitEvent('match_end', { winnerId: this.players[winnerIdx].id, winnerIdx, scores: [...this.scores] });
+          if (typeof this.onMatchEnd === 'function') this.onMatchEnd(winnerIdx);
+        } else {
+          this.roundNumber++;
+          this.startRound();
+        }
+      }
+      return;
+    }
+
+    this.timeRemaining = Math.max(0, this.timeRemaining - FIXED_DT);
+    const hurryThreshold = Math.min(45, this.config.timeLimit * 0.4);
+    if (!this.hurryTriggered && this.timeRemaining <= hurryThreshold) {
+      this.hurryTriggered = true;
+      sfx.playHurry();
+      this.showBanner('HURRY UP !', 'Chute des blocs de pression', 1.8);
+      for (const p of this.players) if (p.revenge) p.revenge = false;
+    }
+
+    if (this.hurryTriggered) Combat.updateSuddenDeath(this, FIXED_DT);
+    else if (this.config.enableAirdrops) Combat.updateAirdrops(this, FIXED_DT);
+
+    for (const [kid, rec] of this.multiKillMap.entries()) {
+      rec.timer -= FIXED_DT;
+      if (rec.timer <= 0) this.multiKillMap.delete(kid);
+    }
+
+    for (const p of this.players) {
+      if (p.emoteTimer > 0) {
+        p.emoteTimer = Math.max(0, p.emoteTimer - FIXED_DT);
+        if (p.emoteTimer <= 0) p.emote = '';
+      }
+      if (p.disconnected || (!p.alive && !p.revenge)) continue;
+
+      let inp;
+      if (p.id === this.localPlayerId && !p.isBot) inp = localInput;
+      else if (p.isRemote) inp = this.consumeRemoteInput(p.id);
+      else inp = p.revenge ? BombermanAI.computeRevengeInput(this, p) : BombermanAI.computeInput(this, p);
+
+      if (p.revenge) PlayerPhysics.updateRevengePlayer(this, p, inp, FIXED_DT);
+      else PlayerPhysics.updateAlivePlayer(this, p, inp, FIXED_DT);
+    }
+
+    PlayerPhysics.updateCurseTransfers(this);
+    Combat.updateThrownBombs(this, FIXED_DT);
+    Combat.updateBombs(this, FIXED_DT);
+    Combat.updateFlames(this, FIXED_DT);
+    this.updateScorches(FIXED_DT);
+    this.updateItems(FIXED_DT);
+    this.updateParticles(FIXED_DT);
+    this.updateFloatingTexts(FIXED_DT);
+
+    const alivePlayers = this.players.filter((p) => p.alive);
+    if (alivePlayers.length <= 1) {
+      for (const p of this.players) p.revenge = false;
+      if (!this.winDelayTimer) {
+        this.winDelayTimer = 0.85;
+      } else {
+        this.winDelayTimer -= FIXED_DT;
+        if (this.winDelayTimer <= 0) {
+          this.winDelayTimer = 0;
+          const survivors = this.players.filter((p) => p.alive);
+          let winner = null;
+          if (survivors.length >= 1) {
+            winner = survivors[0];
+          } else if (this.lastDeathCandidates.length > 0) {
+            let maxDist = -Infinity;
+            for (const c of this.lastDeathCandidates) if (c.dist > maxDist) maxDist = c.dist;
+            const farthest = this.lastDeathCandidates.filter((c) => Math.abs(c.dist - maxDist) <= 1e-12);
+            winner = farthest.length === 1 ? farthest[0].player : null;
+          }
+          this.finishRound(winner);
+        }
+      }
+    } else {
+      this.winDelayTimer = 0;
+    }
+  }
+
+  stepGuestVisuals(dt) {
+    this.tick++;
+    if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+    if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 2.6);
+    if (this.hitstopTimer > 0) this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+    if (this.phase === 'playing') this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+
+    const lerp = 1 - Math.exp(-dt * 24);
+    for (const p of this.players) {
+      if (p.emoteTimer > 0) {
+        p.emoteTimer = Math.max(0, p.emoteTimer - dt);
+        if (p.emoteTimer <= 0) p.emote = '';
+      }
+      if (!p.alive && !p.revenge) continue;
+      if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1.8) { p.x = p.targetX; p.y = p.targetY; }
+      else { p.x += (p.targetX - p.x) * lerp; p.y += (p.targetY - p.y) * lerp; }
+      if (p.moving) p.animTime += dt * (this.getPlayerSpeed(p) * 2.1);
+      if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    }
+
+    for (const b of this.bombs) b.fuse = Math.max(0.05, b.fuse - dt);
+    for (const tb of this.thrownBombs) tb.progress = Math.min(1, tb.progress + dt / 0.45);
+    for (const ad of this.airdrops) ad.progress = Math.min(1, ad.progress + dt / 1.1);
+    for (let i = this.flames.length - 1; i >= 0; i--) {
+      this.flames[i].timer -= dt;
+      if (this.flames[i].timer <= 0) this.flames.splice(i, 1);
+    }
+    for (let i = this.fallingBlocks.length - 1; i >= 0; i--) {
+      this.fallingBlocks[i].progress = Math.min(1, this.fallingBlocks[i].progress + dt / 0.22);
+    }
+
+    this.updateScorches(dt);
+    this.updateKillFeed(dt);
+    this.updateItems(dt);
+    this.updateParticles(dt);
+    this.updateConfetti(dt);
+    this.updateFloatingTexts(dt);
+  }
+
+  finishRound(winner) {
+    this.phase = 'round_over';
+    this.phaseTimer = 2.8;
+    this.roundWinnerId = winner ? winner.id : null;
+    if (winner) {
+      this.scores[winner.slot]++;
+      this.ensureStat(winner.id).roundsWon++;
+      sfx.playWin();
+      this.spawnConfetti(winner.x, winner.y);
+      this.showBanner(`${winner.name} GAGNE`, `Trophées : ${this.scores[winner.slot]} / ${this.config.setsToWin}`, 2.6);
+      this.emitEvent('round_end', { winnerId: winner.id, draw: false, scores: [...this.scores] });
+    } else {
+      this.showBanner('ÉGALITÉ PARFAITE', 'Même tick et même distance !', 2.6);
+      this.emitEvent('round_end', { winnerId: null, draw: true, scores: [...this.scores] });
+    }
+  }
+
+  addScorch(tx, ty) {
+    const existing = this.scorches.find((s) => s.tx === tx && s.ty === ty);
+    if (existing) { existing.life = existing.maxLife; return; }
+    this.scorches.push({ tx, ty, life: 14, maxLife: 14 });
+    if (this.scorches.length > 90) this.scorches.shift();
+  }
+
+  updateScorches(dt) {
+    for (let i = this.scorches.length - 1; i >= 0; i--) {
+      this.scorches[i].life -= dt;
+      if (this.scorches[i].life <= 0) this.scorches.splice(i, 1);
+    }
+  }
+
+  updateItems(dt) {
+    for (const it of this.items) {
+      if (it.graceTimer > 0) it.graceTimer = Math.max(0, it.graceTimer - dt);
+      it.anim += dt * 4;
+    }
+  }
+
+  spawnBurst(x, y, color, count, fromRemote = false) {
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['fx', +x.toFixed(2), +y.toFixed(2), color, count]);
+    }
+    for (let i = 0; i < count; i++) {
+      const ang = this.rng() * Math.PI * 2;
+      const spd = 1.2 + this.rng() * 3.8;
+      this.particles.push({
+        x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+        color, size: 0.12 + this.rng() * 0.14, life: 0.25 + this.rng() * 0.28, maxLife: 0.53
+      });
+    }
+  }
+
+  spawnConfetti(x, y, fromRemote = false) {
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['cf', +x.toFixed(2), +y.toFixed(2)]);
+    }
+    const colors = ['#fbbf24', '#38bdf8', '#f472b6', '#4ade80', '#ef4444', '#a855f7'];
+    for (let i = 0; i < 42; i++) {
+      const ang = this.rng() * Math.PI * 2;
+      const spd = 1.8 + this.rng() * 5.2;
+      this.confetti.push({
+        x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 2.2,
+        rot: this.rng() * 6.28, vrot: (this.rng() - 0.5) * 14,
+        color: colors[i % colors.length], life: 1.6 + this.rng() * 0.9, maxLife: 2.5
+      });
+    }
+  }
+
+  updateParticles(dt) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.life -= dt;
+      if (pt.life <= 0) this.particles.splice(i, 1);
+    }
+  }
+
+  updateConfetti(dt) {
+    for (let i = this.confetti.length - 1; i >= 0; i--) {
+      const c = this.confetti[i];
+      c.x += c.vx * dt; c.y += c.vy * dt; c.vy += 6.2 * dt; c.rot += c.vrot * dt; c.life -= dt;
+      if (c.life <= 0) this.confetti.splice(i, 1);
+    }
+  }
+
+  updateKillFeed(dt) {
+    for (let i = this.killFeed.length - 1; i >= 0; i--) {
+      this.killFeed[i].timer -= dt;
+      if (this.killFeed[i].timer <= 0) this.killFeed.splice(i, 1);
+    }
+  }
+
+  addFloatingText(x, y, text, color, fromRemote = false) {
+    if (!fromRemote && typeof this.onVisualEvent === 'function') {
+      this.onVisualEvent(['ft', +x.toFixed(2), +y.toFixed(2), text, color]);
+    }
+    this.floatingTexts.push({ x, y, text, color, life: 1.15, maxLife: 1.15 });
+  }
+
+  updateFloatingTexts(dt) {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.y -= dt * 0.9; ft.life -= dt;
+      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+    }
+  }
+
+  computeAwards() {
+    const awards = [];
+    const entries = this.players.map((p) => ({ p, s: this.ensureStat(p.id) }));
+    const pickTop = (field, minVal, badge) => {
+      let best = null;
+      for (const e of entries) {
+        if (e.s[field] >= minVal && (!best || e.s[field] > best.s[field])) best = e;
+      }
+      if (best) awards.push({ playerId: best.p.id, name: best.p.name, badge, value: best.s[field] });
+    };
+    pickTop('kills', 1, '⚔️ Chasseur');
+    pickTop('bombsPlaced', 3, '🔥 Pyromane');
+    pickTop('itemsPicked', 2, '💎 Pilleur');
+    pickTop('selfKills', 1, '💀 Kamikaze');
+    pickTop('revengeKills', 1, '👻 Vengeur');
+    return awards;
+  }
+
+  encodeCompactSnapshot(events = []) {
+    let gridStr = '';
+    for (let y = 0; y < this.rows; y++) {
+      for (let x = 0; x < this.cols; x++) gridStr += String(this.grid[y][x]);
+    }
+    return {
+      type: 'st', t: this.tick, ph: this.phase, pt: +this.phaseTimer.toFixed(2),
+      rn: this.roundNumber, tr: +this.timeRemaining.toFixed(2), hu: this.hurryTriggered ? 1 : 0,
+      sc: this.scores, rw: this.roundWinnerId,
+      bt: this.bannerTimer > 0 ? this.bannerText : '', bs: this.bannerTimer > 0 ? this.bannerSub : '',
+      bm: +this.bannerTimer.toFixed(2), sh: this.shakeTimer > 0 ? +this.shakeAmp.toFixed(1) : 0,
+      co: this.cols, ro: this.rows, g: gridStr,
+      it: this.items.map((it) => [it.id, it.tx, it.ty, it.type]),
+      pl: this.players.map((p) => [
+        p.id, p.slot, +p.x.toFixed(2), +p.y.toFixed(2), p.dir,
+        p.alive ? 1 : 0, +p.invulnTimer.toFixed(2), +p.stunTimer.toFixed(2),
+        p.moving ? 1 : 0, p.maxBombs, p.fire, p.disconnected ? 1 : 0,
+        p.speedLevel || 1, p.shield ? 1 : 0, p.hasRemote ? 1 : 0,
+        p.curse || '', +p.curseTimer.toFixed(1), p.revenge ? 1 : 0
+      ]),
+      bo: this.bombs.map((b) => [
+        b.id, b.ownerId, b.tx, b.ty, +b.x.toFixed(2), +b.y.toFixed(2),
+        +b.fuse.toFixed(2), b.range, b.isRemote ? 1 : 0, b.isRevenge ? 1 : 0
+      ]),
+      tb: this.thrownBombs.map((tb) => [tb.id, tb.ownerId, +tb.sx.toFixed(2), +tb.sy.toFixed(2), tb.tx, tb.ty, +tb.progress.toFixed(2)]),
+      ad: this.airdrops.map((ad) => [ad.id, ad.tx, ad.ty, +ad.progress.toFixed(2), ad.itemType]),
+      fl: this.flames.map((f) => [f.tx, f.ty, f.dirX, f.dirY, f.isCenter ? 1 : 0, f.color, +f.timer.toFixed(2), +f.maxTimer.toFixed(2)]),
+      fb: this.fallingBlocks.map((fb) => [fb.x, fb.y, +fb.progress.toFixed(2)]),
+      ev: events
+    };
+  }
+
+  applyCompactSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    this.tick = snap.t | 0;
+    this.phase = typeof snap.ph === 'string' ? snap.ph : this.phase;
+    this.phaseTimer = Number(snap.pt) || 0;
+    this.roundNumber = snap.rn | 0 || 1;
+    this.timeRemaining = Number(snap.tr) || 0;
+    this.hurryTriggered = !!snap.hu;
+    this.roundWinnerId = snap.rw !== undefined ? snap.rw : null;
+    if (Array.isArray(snap.sc)) this.scores = snap.sc.slice();
+
+    if (snap.bm > 0) {
+      this.bannerText = snap.bt || ''; this.bannerSub = snap.bs || ''; this.bannerTimer = Number(snap.bm) || 0;
+    } else if (this.phase !== 'countdown') this.bannerTimer = 0;
+
+    if (snap.sh > 0 && this.shakeTimer <= 0.02) { this.shakeTimer = 0.12; this.shakeAmp = Number(snap.sh) || 2; }
+
+    if (typeof snap.g === 'string' && snap.g.length === this.rows * this.cols) {
+      for (let y = 0; y < this.rows; y++) {
+        for (let x = 0; x < this.cols; x++) this.grid[y][x] = snap.g.charCodeAt(y * this.cols + x) - 48;
+      }
+    }
+
+    if (Array.isArray(snap.it)) {
+      const animById = new Map(this.items.map((it) => [it.id, it.anim]));
+      this.items = snap.it.map((arr) => ({ id: arr[0], tx: arr[1], ty: arr[2], type: arr[3], graceTimer: 0, anim: animById.get(arr[0]) || 0 }));
+    }
+    if (Array.isArray(snap.bo)) {
+      this.bombs = snap.bo.map((arr) => ({
+        id: arr[0], ownerId: arr[1], tx: arr[2], ty: arr[3], x: arr[4], y: arr[5],
+        fuse: arr[6], maxFuse: arr[8] ? 8.0 : 2.4, range: arr[7], isRemote: !!arr[8], isRevenge: !!arr[9],
+        passThroughPlayers: new Set()
+      }));
+    }
+    if (Array.isArray(snap.tb)) {
+      this.thrownBombs = snap.tb.map((arr) => ({ id: arr[0], ownerId: arr[1], sx: arr[2], sy: arr[3], tx: arr[4], ty: arr[5], progress: arr[6] }));
+    }
+    if (Array.isArray(snap.ad)) {
+      this.airdrops = snap.ad.map((arr) => ({ id: arr[0], tx: arr[1], ty: arr[2], progress: arr[3], itemType: arr[4] }));
+    }
+    if (Array.isArray(snap.pl)) {
+      for (const arr of snap.pl) {
+        const p = this.players.find((pl) => pl.id === arr[0]);
+        if (!p) continue;
+        p.slot = arr[1]; p.targetX = arr[2]; p.targetY = arr[3];
+        if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1.8) { p.x = p.targetX; p.y = p.targetY; }
+        p.dir = arr[4]; p.alive = !!arr[5]; p.invulnTimer = arr[6]; p.stunTimer = arr[7];
+        p.moving = !!arr[8]; p.maxBombs = arr[9]; p.fire = arr[10]; p.disconnected = !!arr[11];
+        p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.hasRemote = !!arr[14];
+        p.curse = arr[15] || null; p.curseTimer = arr[16] || 0; p.revenge = !!arr[17];
+      }
+    }
+    if (Array.isArray(snap.fl)) {
+      this.flames = snap.fl.map((arr) => {
+        this.addScorch(arr[0], arr[1]);
+        return { tx: arr[0], ty: arr[1], dirX: arr[2], dirY: arr[3], isCenter: !!arr[4], color: arr[5], timer: arr[6], maxTimer: arr[7] };
+      });
+    }
+    if (Array.isArray(snap.fb)) {
+      this.fallingBlocks = snap.fb.map((arr) => ({ x: arr[0], y: arr[1], progress: arr[2] }));
+    }
+    if (Array.isArray(snap.ev)) {
+      for (const ev of snap.ev) {
+        if (!Array.isArray(ev)) continue;
+        if (ev[0] === 'sfx') sfx.playRemoteSfx(ev[1], ev[2]);
+        else if (ev[0] === 'ft') this.addFloatingText(ev[1], ev[2], ev[3], ev[4], true);
+        else if (ev[0] === 'fx') this.spawnBurst(ev[1], ev[2], ev[3], ev[4], true);
+        else if (ev[0] === 'cf') this.spawnConfetti(ev[1], ev[2], true);
+        else if (ev[0] === 'kf') this.pushKillFeed(ev[1], ev[2], true);
+        else if (ev[0] === 'em') this.triggerEmote(ev[1], ev[2], true);
+        else if (ev[0] === 'imp') this.triggerImpact(ev[1], ev[2], ev[3], true);
+      }
+    }
+  }
+}
+
+const engine = new BombermanEngine();
