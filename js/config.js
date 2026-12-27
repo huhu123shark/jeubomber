@@ -62,7 +62,7 @@ const MAP_DEFS = {
   random:      { label: 'Volcanique',  icon: '🌋', desc: 'Blocs indestructibles imprévisibles.', swatch: ['#44403c', '#a8a29e'] },
   open:        { label: 'Stade',       icon: '🏟️', desc: 'Peu de piliers, duel ultra rapide.', swatch: ['#334155', '#475569'] },
   cross:       { label: 'Citadelle',   icon: '🏰', desc: 'Croix centrale et couloirs tactiques.', swatch: ['#57534e', '#d6d3d1'] },
-  blackout:    { label: 'Noir Total',  icon: '🌑', desc: 'Tu ne vois que ton perso et les explosions !', swatch: ['#090b12', '#ff6b2b'] }
+  blackout:    { label: 'Brouillard',  icon: '🌑', desc: 'Brouillard de guerre : vision raycast + mémoire des zones visitées.', swatch: ['#0b101d', '#38bdf8'] }
 };
 const REAL_MAP_KEYS = ['classic', 'ice', 'random', 'open', 'cross', 'blackout'];
 

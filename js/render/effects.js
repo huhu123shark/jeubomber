@@ -16,9 +16,10 @@ const RenderEffects = (() => {
     ctx.closePath();
   }
 
-  function drawScorches(ctx, T) {
+  function drawScorches(ctx, T, isVisTileFn = null) {
     for (const sc of engine.scorches) {
       if (engine.grid[sc.ty] && engine.grid[sc.ty][sc.tx] !== TILE_EMPTY) continue;
+      if (isVisTileFn && !isVisTileFn(sc.tx, sc.ty)) continue;
       const alpha = Math.min(0.22, (sc.life / sc.maxLife) * 0.24);
       ctx.fillStyle = `rgba(2, 6, 23, ${alpha.toFixed(2)})`;
       ctx.beginPath();
@@ -91,9 +92,10 @@ const RenderEffects = (() => {
   }
 
   // Traînées de feu Napalm (mortelles jusqu'aux 0.45 dernières secondes)
-  function drawFireTrails(ctx, T, tSec) {
+  function drawFireTrails(ctx, T, tSec, isVisTileFn = null) {
     if (!engine.fireTrails || engine.fireTrails.length === 0) return;
     for (const tr of engine.fireTrails) {
+      if (isVisTileFn && !isVisTileFn(tr.tx, tr.ty)) continue;
       const px = tr.tx * T;
       const py = tr.ty * T;
       const lethal = tr.timer > 0.45;
@@ -280,8 +282,9 @@ const RenderEffects = (() => {
     ctx.stroke();
   }
 
-  function drawParticlesAndText(ctx, T) {
+  function drawParticlesAndText(ctx, T, isVisPosFn = null) {
     for (const pt of engine.particles) {
+      if (isVisPosFn && !isVisPosFn(pt.x, pt.y)) continue;
       ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife) * 0.85;
       ctx.fillStyle = pt.color;
       const r = Math.max(1.5, pt.size * T * 0.55);
@@ -292,6 +295,7 @@ const RenderEffects = (() => {
     ctx.globalAlpha = 1;
 
     for (const c of engine.confetti) {
+      if (isVisPosFn && !isVisPosFn(c.x, c.y)) continue;
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, c.life / 0.5));
       ctx.translate(c.x * T, c.y * T);
@@ -306,6 +310,7 @@ const RenderEffects = (() => {
     const fontSize = Math.max(10, Math.floor(T * 0.34));
     ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
     for (const ft of engine.floatingTexts) {
+      if (isVisPosFn && !isVisPosFn(ft.x, ft.y)) continue;
       const alpha = Math.min(1, ft.life / 0.3);
       ctx.globalAlpha = alpha;
       const fx = ft.x * T;

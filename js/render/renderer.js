@@ -42,9 +42,9 @@ const Renderer = (() => {
     },
     blackout: {
       bg: '#04060b',
-      floorA: '#131722', floorB: '#0f131c',
-      hardTop: '#334155', hardMid: '#1e293b', hardSide: '#090d16',
-      softTop: '#64748b', softMid: '#475569', softSide: '#1e293b'
+      floorA: '#1d2433', floorB: '#181e2b',
+      hardTop: '#64748b', hardMid: '#475569', hardSide: '#1e293b',
+      softTop: '#c99563', softMid: '#9f6c3d', softSide: '#643d1b'
     }
   };
 
@@ -55,6 +55,71 @@ const Renderer = (() => {
   let introZoomStartMs = -1;
   let lastTrackedRound = -1;
   let lastTrackedPhase = '';
+
+  // Mémoire du Brouillard de Guerre (carte 'blackout') : garde l'état vu la dernière fois (non mis à jour)
+  let fogMemory = null;
+  let fogKey = '';
+  const FOG_VISION_RADIUS = 5.4;
+
+  function ensureFogMemory() {
+    const key = `${engine.roundNumber}:${engine.cols}x${engine.rows}:${engine.config.seed}`;
+    if (fogKey !== key || !fogMemory || fogMemory.length !== engine.rows) {
+      fogKey = key;
+      fogMemory = Array.from({ length: engine.rows }, () => new Array(engine.cols).fill(null));
+    }
+  }
+
+  function hasLineOfSight(ox, oy, tx, ty) {
+    const otx = Math.floor(ox);
+    const oty = Math.floor(oy);
+    if (tx === otx && ty === oty) return true;
+    const dx = (tx + 0.5) - ox;
+    const dy = (ty + 0.5) - oy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > FOG_VISION_RADIUS) return false;
+    const steps = Math.max(2, Math.ceil(dist / 0.22));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const cx = Math.floor(ox + dx * t);
+      const cy = Math.floor(oy + dy * t);
+      if (cx === tx && cy === ty) return true;
+      if (cx === otx && cy === oty) continue;
+      if (cx < 0 || cy < 0 || cx >= engine.cols || cy >= engine.rows) return false;
+      const cell = engine.grid[cy][cx];
+      if (cell === TILE_HARD || cell === TILE_SOFT || cell === TILE_PRESSURE) return false;
+    }
+    return true;
+  }
+
+  function computeFogVisibility(observer) {
+    ensureFogMemory();
+    const vis = Array.from({ length: engine.rows }, () => new Uint8Array(engine.cols));
+    if (!observer) return vis;
+    const ox = observer.x;
+    const oy = observer.y;
+    const rCeil = Math.ceil(FOG_VISION_RADIUS);
+    const minX = Math.max(0, Math.floor(ox) - rCeil);
+    const maxX = Math.min(engine.cols - 1, Math.floor(ox) + rCeil);
+    const minY = Math.max(0, Math.floor(oy) - rCeil);
+    const maxY = Math.min(engine.rows - 1, Math.floor(oy) + rCeil);
+
+    // Index rapide des items au sol actuels pour mémoriser l'état vu
+    const itemMap = new Map();
+    for (const it of engine.items) itemMap.set(`${it.tx},${it.ty}`, it.type);
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (hasLineOfSight(ox, oy, x, y)) {
+          vis[y][x] = 1;
+          fogMemory[y][x] = {
+            cell: engine.grid[y][x],
+            item: itemMap.get(`${x},${y}`) || null
+          };
+        }
+      }
+    }
+    return vis;
+  }
 
   function setZoomMode(enabled) { zoomMode = !!enabled; resizeCanvas(); }
   function isZoomMode() { return zoomMode; }
@@ -159,7 +224,13 @@ const Renderer = (() => {
     const lp = engine.players.find((p) => p.id === engine.localPlayerId);
     const isPlayingVis = engine.phase === 'playing' || engine.phase === 'round_over';
     const isBlinded = isPlayingVis && lp && lp.alive && engine.hasCurse(lp, 'blind');
-    const isBlackoutMap = isPlayingVis && mapKey === 'blackout';
+    // Brouillard de guerre actif pendant la manche sur la carte 'blackout' (révélé en fin de manche)
+    const isFogMap = engine.phase === 'playing' && mapKey === 'blackout';
+
+    if (engine.phase === 'menu' || engine.phase === 'intro' || engine.phase === 'countdown') {
+      fogKey = '';
+      fogMemory = null;
+    }
 
     // === MODE CÉCITÉ (Malédiction Blindness) : noir complet, SEUL ton personnage est visible ! ===
     if (isBlinded) {
@@ -170,37 +241,20 @@ const Renderer = (() => {
       return;
     }
 
-    // === CARTE NOIR TOTAL (Blackout) : pas de carte ni d'ennemis, SEULS ton perso + les explosions ! ===
-    if (isBlackoutMap) {
-      ctx.fillStyle = '#04060b';
-      ctx.fillRect(x0 * T, y0 * T, (x1 - x0 + 2) * T, (y1 - y0 + 2) * T);
-
-      // Cadre très discret aux limites intérieures de l'arène
-      ctx.strokeStyle = 'rgba(255, 107, 43, 0.22)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(T, T, (engine.cols - 2) * T, (engine.rows - 2) * T);
-
-      // Explosions & traînées de feu visibles dans le noir !
-      RenderEffects.drawFireTrails(ctx, T, tSec);
-      drawFlamesMerged(T);
-
-      // Uniquement ton personnage (vivant ou fantôme)
-      if (lp) {
-        if (lp.alive) drawPlayer(lp, T, tSec);
-        else if (lp.revenge) drawGhost(lp, T, tSec);
-      }
-
-      if (showSpawnRing && lp && lp.alive) drawSpawnIndicator(lp, T, tSec);
-      RenderEffects.drawParticlesAndText(ctx, T);
-      ctx.restore();
-      if (engine.flashAlpha > 0.01) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.14, engine.flashAlpha).toFixed(2)})`;
-        ctx.fillRect(0, 0, viewCols * T, viewRows * T);
-      }
-      return;
+    // Calcul du raycast de vision + mise à jour de la mémoire des zones vues (si carte Brouillard)
+    let fogVis = null;
+    if (isFogMap) {
+      const obs = (lp && (lp.alive || lp.revenge)) ? lp : null;
+      fogVis = computeFogVisibility(obs);
     }
+    const isFogTileVis = (tx, ty) => {
+      if (!fogVis) return true;
+      if (ty < 0 || tx < 0 || ty >= engine.rows || tx >= engine.cols) return false;
+      return fogVis[ty][tx] === 1;
+    };
+    const isFogPosVis = (px, py) => isFogTileVis(Math.floor(px), Math.floor(py));
 
-    // Zones de Smoke : détermine dans quelles zones le joueur local se trouve actuellement
+    // Zones de Smoke (mutateur) : détermine dans quelles zones le joueur local se trouve actuellement
     const insideSmokeIds = new Set();
     if (engine.smokeZones && engine.smokeZones.length > 0 && lp && (lp.alive || lp.revenge)) {
       for (const z of engine.smokeZones) {
@@ -208,10 +262,10 @@ const Renderer = (() => {
       }
     }
     const isObscuredBySmoke = (px, py) => {
+      if (!isFogPosVis(px, py)) return true;
       if (!engine.smokeZones || engine.smokeZones.length === 0) return false;
       for (const z of engine.smokeZones) {
         if (insideSmokeIds.has(z.id)) continue;
-        // Ne masque qu'une fois le nuage bien formé
         const age = z.maxLife - z.life;
         if (age < 0.25 || z.life < 0.35) continue;
         if (Math.hypot(px - z.x, py - z.y) <= z.radius * 0.96) return true;
@@ -219,12 +273,21 @@ const Renderer = (() => {
       return false;
     };
 
-    // 1. Sol propre & calme + ombres portées légères
+    // 1. Sol & Blocs (en Brouillard de Guerre : live si visible, mémoire figée + voile sombre si déjà visité, noir sinon)
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const px = x * T;
         const py = y * T;
-        const cell = engine.grid[y][x];
+        const visNow = isFogTileVis(x, y);
+        const mem = (isFogMap && fogMemory && fogMemory[y]) ? fogMemory[y][x] : null;
+
+        if (isFogMap && !visNow && !mem) {
+          ctx.fillStyle = '#04060b';
+          ctx.fillRect(px, py, T, T);
+          continue;
+        }
+
+        const cell = visNow ? engine.grid[y][x] : mem.cell;
         const checker = (x + y) % 2 === 0;
         if (isIce && mapKey !== 'ice') {
           ctx.fillStyle = checker ? '#1f4260' : '#1b3a55';
@@ -238,7 +301,10 @@ const Renderer = (() => {
           ctx.fillRect(px + T * 0.16, py + T * 0.16, T * 0.3, Math.max(1.5, T * 0.06));
         }
 
-        if (cell === TILE_EMPTY && y > 0 && engine.grid[y - 1][x] !== TILE_EMPTY) {
+        const upCell = y > 0
+          ? (isFogMap && !isFogTileVis(x, y - 1) ? (fogMemory[y - 1][x] ? fogMemory[y - 1][x].cell : TILE_EMPTY) : engine.grid[y - 1][x])
+          : TILE_EMPTY;
+        if (cell === TILE_EMPTY && y > 0 && upCell !== TILE_EMPTY) {
           ctx.fillStyle = 'rgba(2, 6, 23, 0.24)';
           ctx.fillRect(px, py, T, Math.max(2, T * 0.14));
         }
@@ -246,29 +312,41 @@ const Renderer = (() => {
         if (cell === TILE_HARD) drawHardBlock(px, py, T, theme);
         else if (cell === TILE_SOFT) drawSoftBlock(px, py, T, theme);
         else if (cell === TILE_PRESSURE) drawPressureBlock(px, py, T);
+
+        // Si zone mémorisée (non visible en direct) : afficher l'item mémorisé + voile sombre de mémoire
+        if (isFogMap && !visNow && mem) {
+          if (mem.item && cell === TILE_EMPTY) {
+            drawItem({ id: x * 31 + y, tx: x, ty: y, type: mem.item }, T, 0);
+          }
+          ctx.fillStyle = 'rgba(4, 7, 15, 0.64)';
+          ctx.fillRect(px, py, T, T);
+        }
       }
     }
 
-    // 2. Marques de brûlure & traînées de feu Napalm
-    RenderEffects.drawScorches(ctx, T);
-    RenderEffects.drawFireTrails(ctx, T, tSec);
+    // 2. Marques de brûlure & traînées de feu Napalm (masquées hors vision en Brouillard)
+    RenderEffects.drawScorches(ctx, T, isFogMap ? isFogTileVis : null);
+    RenderEffects.drawFireTrails(ctx, T, tSec, isFogMap ? isFogTileVis : null);
 
-    // 3. Zones de danger dédupliquées (masquées si dans la smoke)
+    // 3. Zones de danger dédupliquées (masquées hors vision & smoke)
     RenderEffects.drawBombRangeHints(ctx, T, tSec, isObscuredBySmoke);
 
-    // 4. Flammes dédupliquées
-    drawFlamesMerged(T);
+    // 4. Flammes dédupliquées (en Brouillard : pas visibles hors de ton champ de vision, mais toujours audibles !)
+    drawFlamesMerged(T, isFogMap ? isFogTileVis : null);
 
-    // 5. Objets au sol
-    for (const it of engine.items) drawItem(it, T, tSec);
+    // 5. Objets au sol (live uniquement dans la zone visible)
+    for (const it of engine.items) {
+      if (isFogMap && !isFogTileVis(it.tx, it.ty)) continue;
+      drawItem(it, T, tSec);
+    }
 
-    // 6. Bombes (masquées si dans une smoke où le joueur n'est PAS)
+    // 6. Bombes (masquées hors vision & dans la smoke)
     for (const b of engine.bombs) {
       if (isObscuredBySmoke(b.x, b.y)) continue;
       drawBomb(b, T, tSec);
     }
 
-    // 7. Joueurs vivants (masqués si dans une smoke où le joueur local n'est PAS)
+    // 7. Joueurs vivants (masqués hors vision & dans la smoke, sauf toi)
     const aliveSorted = engine.players.filter((p) => p.alive).sort((a, b) => a.y - b.y);
     for (const p of aliveSorted) {
       if (p.id !== engine.localPlayerId && isObscuredBySmoke(p.x, p.y)) continue;
@@ -278,19 +356,29 @@ const Renderer = (() => {
     // 8. Zones de Smoke rendues AU-DESSUS des bombes/joueurs
     RenderEffects.drawSmokeZones(ctx, T, tSec, insideSmokeIds);
 
-    // 9. Largages & Bombes Fantômes
-    for (const ad of engine.airdrops) RenderEffects.drawAirdrop(ctx, ad, T, tSec);
-    for (const tb of engine.thrownBombs) RenderEffects.drawThrownBomb(ctx, tb, T);
+    // 9. Largages & Bombes Fantômes (masqués hors vision en Brouillard)
+    for (const ad of engine.airdrops) {
+      if (isFogMap && !isFogTileVis(ad.tx, ad.ty)) continue;
+      RenderEffects.drawAirdrop(ctx, ad, T, tSec);
+    }
+    for (const tb of engine.thrownBombs) {
+      if (isFogMap && !isFogTileVis(tb.tx, tb.ty)) continue;
+      RenderEffects.drawThrownBomb(ctx, tb, T);
+    }
 
-    // 10. Fantômes Vengeurs
+    // 10. Fantômes Vengeurs (masqués hors vision sauf toi)
     const ghosts = engine.players.filter((p) => !p.alive && p.revenge);
-    for (const g of ghosts) drawGhost(g, T, tSec);
+    for (const g of ghosts) {
+      if (g.id !== engine.localPlayerId && isFogMap && !isFogPosVis(g.x, g.y)) continue;
+      drawGhost(g, T, tSec);
+    }
 
     // 11. Anneau + badge "TOI" au début de la partie
     if (showSpawnRing && lp && lp.alive) drawSpawnIndicator(lp, T, tSec);
 
-    // 11. Blocs de mort subite
+    // 12. Blocs de mort subite (masqués hors vision en Brouillard)
     for (const fb of engine.fallingBlocks) {
+      if (isFogMap && !isFogTileVis(fb.x, fb.y)) continue;
       const px = fb.x * T;
       const py = fb.y * T;
       const prog = Math.max(0, Math.min(1, fb.progress));
@@ -302,7 +390,7 @@ const Renderer = (() => {
       drawPressureBlock(px, py - (1 - prog) * T * 2.1, T);
     }
 
-    RenderEffects.drawParticlesAndText(ctx, T);
+    RenderEffects.drawParticlesAndText(ctx, T, isFogMap ? isFogPosVis : null);
     ctx.restore();
 
     // Flash très doux (jamais aveuglant)
@@ -388,12 +476,13 @@ const Renderer = (() => {
     ctx.fillRect(px + T * 0.25, py + T * 0.44, T * 0.5, T * 0.12);
   }
 
-  // Fusionne les flammes superposées pour un rendu limpide
-  function drawFlamesMerged(T) {
+  // Fusionne les flammes superposées pour un rendu limpide (filtrées par vision en Brouillard de Guerre)
+  function drawFlamesMerged(T, isVisTileFn = null) {
     if (engine.flames.length === 0) return;
     const prio = { orange: 1, napalm: 2, revenge: 3, nuke: 4 };
     const merged = new Map();
     for (const f of engine.flames) {
+      if (isVisTileFn && !isVisTileFn(f.tx, f.ty)) continue;
       const key = `${f.tx},${f.ty}`;
       const prev = merged.get(key);
       if (!prev || (prio[f.color] || 0) > (prio[prev.color] || 0) || (prev.color === f.color && f.timer > prev.timer)) {
