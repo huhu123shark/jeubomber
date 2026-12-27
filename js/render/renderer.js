@@ -224,8 +224,8 @@ const Renderer = (() => {
     const lp = engine.players.find((p) => p.id === engine.localPlayerId);
     const isPlayingVis = engine.phase === 'playing' || engine.phase === 'round_over';
     const isBlinded = isPlayingVis && lp && lp.alive && engine.hasCurse(lp, 'blind');
-    // Brouillard de guerre actif pendant la manche sur la carte 'blackout' (révélé en fin de manche)
-    const isFogMap = engine.phase === 'playing' && mapKey === 'blackout';
+    // Brouillard de guerre actif tant que tu es vivant sur la carte 'blackout' (tout révélé une fois mort ou en fin de manche)
+    const isFogMap = engine.phase === 'playing' && mapKey === 'blackout' && (!lp || lp.alive);
 
     if (engine.phase === 'menu' || engine.phase === 'intro' || engine.phase === 'countdown') {
       fogKey = '';

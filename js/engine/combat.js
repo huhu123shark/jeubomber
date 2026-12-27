@@ -395,7 +395,7 @@ const Combat = (() => {
     eng.emitEvent('player_killed', { victimId: victim.id, killerId });
 
     const aliveLeft = eng.players.filter((pl) => pl.alive).length;
-    if (eng.config.enableRevenge && !eng.hurryTriggered && aliveLeft >= 2 && !victim.revengeUsed) {
+    if (eng.config.enableRevenge && eng.effectiveMap !== 'blackout' && !eng.hurryTriggered && aliveLeft >= 2 && !victim.revengeUsed) {
       PlayerPhysics.enterRevengeMode(eng, victim);
     }
   }
