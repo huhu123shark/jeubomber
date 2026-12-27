@@ -327,9 +327,10 @@ const Renderer = (() => {
       const px = f.tx * T;
       const py = f.ty * T;
       const ratio = Math.max(0, Math.min(1, f.timer / f.maxTimer));
-      const scale = 0.55 + Math.sin(ratio * Math.PI) * 0.42;
+      const isLethal = ratio > 0.45;
+      const scale = isLethal ? (0.72 + Math.sin(ratio * Math.PI) * 0.26) : (0.35 + ratio * 0.8);
       const inset = T * (1 - scale) * 0.45;
-      const alpha = Math.min(0.95, 0.28 + ratio * 0.72);
+      const alpha = isLethal ? 0.94 : Math.max(0.12, ratio * 1.45);
 
       let outer = '#f97316';
       let mid = '#fbbf24';

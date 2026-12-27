@@ -186,7 +186,7 @@ const Combat = (() => {
         dirX: c.dirX, dirY: c.dirY, isCenter: c.isCenter,
         color: isNuke ? 'nuke' : (bomb.isRevenge ? 'revenge' : 'orange'),
         ownerId: bomb.ownerId, isRevenge: !!bomb.isRevenge,
-        timer: 0.42, maxTimer: 0.42
+        timer: 0.28, maxTimer: 0.28
       });
     }
 
@@ -211,7 +211,8 @@ const Combat = (() => {
         eng.flames.splice(i, 1);
         continue;
       }
-      if (f.timer > 0.06) {
+      // Fenêtre létale courte (~0.15s) : les résidus qui s'estompent ne tuent plus
+      if (f.timer > f.maxTimer * 0.45) {
         for (const p of eng.players) {
           if (!p.alive || p.invulnTimer > 0) continue;
           if (Math.abs(p.x - (f.tx + 0.5)) < 0.52 && Math.abs(p.y - (f.ty + 0.5)) < 0.52) {
