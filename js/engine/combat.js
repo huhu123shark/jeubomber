@@ -194,16 +194,16 @@ const Combat = (() => {
         timer: 0.28, maxTimer: 0.28
       });
 
-      // Bombe Napalm : laisse une traînée de feu mortelle durable (4.5 s) sur chaque case libre
+      // Bombe Napalm : laisse une traînée de feu mortelle (2.6 s) sur chaque case libre
       if (bomb.isNapalm && eng.grid[c.ty][c.tx] === TILE_EMPTY) {
-        addFireTrail(eng, c.tx, c.ty, bomb.ownerId, 4.5);
+        addFireTrail(eng, c.tx, c.ty, bomb.ownerId, 2.6);
       }
     }
 
     eng.spawnBurst(bomb.tx + 0.5, bomb.ty + 0.5, isNuke ? '#a3e635' : (bomb.isNapalm ? '#ff4d2e' : '#fb923c'), isNuke ? 22 : 12);
   }
 
-  function addFireTrail(eng, tx, ty, ownerId, duration = 4.5) {
+  function addFireTrail(eng, tx, ty, ownerId, duration = 2.6) {
     const existing = eng.fireTrails.find((t) => t.tx === tx && t.ty === ty);
     if (existing) {
       existing.timer = Math.max(existing.timer, duration);

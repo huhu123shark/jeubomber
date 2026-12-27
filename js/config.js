@@ -13,8 +13,8 @@ const BM = {
   MAX_SPEED: 6,
   REMOTE_PICKUP_CHARGES: 3,
   MAX_REMOTE_CHARGES: 6,
-  NAPALM_PICKUP_CHARGES: 2,
-  MAX_NAPALM_CHARGES: 4
+  NAPALM_PICKUP_CHARGES: 1,
+  MAX_NAPALM_CHARGES: 2
 };
 
 const FIXED_DT = 1 / 60;
@@ -40,7 +40,7 @@ const ITEM_DEFS = {
   speed_up: { label: 'Vitesse +',   short: '⚡', desc: 'Déplacement plus rapide (niv. 6 max).', category: 'stat', color: '#34d399' },
   shield:   { label: 'Bouclier',    short: '🛡️', desc: 'Encaisse 1 explosion + courte invulnérabilité.', category: 'special', color: '#38bdf8' },
   remote:   { label: 'Détonateur',  short: '📡', desc: '+3 charges de bombes télécommandées (E / K / bouton).', category: 'special', color: '#a3e635' },
-  napalm:   { label: 'Napalm',      short: '🌋', desc: '+2 bombes Napalm laissant des traînées de feu mortelles (4,5 s).', category: 'special', color: '#ff4d2e' },
+  napalm:   { label: 'Napalm',      short: '🌋', desc: '+1 bombe Napalm laissant des traînées de feu mortelles (2,6 s).', category: 'special', color: '#ff4d2e' },
   skull:    { label: 'Malédiction', short: '💀', desc: 'Malus contagieux & cumulable (8 s) : touche un rival pour le refiler !', category: 'curse', color: '#c084fc' }
 };
 

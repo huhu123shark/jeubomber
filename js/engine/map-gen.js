@@ -73,13 +73,13 @@ const MapGen = (() => {
     const deck = [];
     for (let i = 0; i < total; i++) {
       const r = rng();
-      if (r < 0.27) deck.push('bomb_up');
-      else if (r < 0.52) deck.push('range_up');
-      else if (r < 0.70) deck.push('speed_up');
-      else if (r < 0.79) deck.push('shield');
-      else if (r < 0.86) deck.push('remote');
-      else if (r < 0.93) deck.push('napalm');
-      else deck.push(enableSkulls ? 'skull' : 'napalm');
+      if (r < 0.28) deck.push('bomb_up');
+      else if (r < 0.54) deck.push('range_up');
+      else if (r < 0.74) deck.push('speed_up');
+      else if (r < 0.83) deck.push('shield');
+      else if (r < 0.90) deck.push('remote');
+      else if (r < 0.94) deck.push('napalm');
+      else deck.push(enableSkulls ? 'skull' : 'speed_up');
     }
     for (let i = deck.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
