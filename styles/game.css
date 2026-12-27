@@ -363,9 +363,38 @@ canvas#game { display: block; transition: filter 0.35s ease, transform 0.35s eas
 body.touch-active #touch-dock { display: flex; }
 
 #pad-zone { flex: 1 1 auto; height: 100%; min-width: 150px; position: relative; touch-action: none; overflow: hidden; }
-#joystick-base { position: absolute; width: 116px; height: 116px; left: 72px; top: 50%; transform: translate(-50%, -50%); border-radius: 50%; background: rgba(255, 255, 255, 0.06); border: 2px solid rgba(255, 255, 255, 0.16); pointer-events: none; opacity: 0.6; transition: opacity 0.12s ease; }
-#joystick-base.active { opacity: 1; border-color: var(--fire); }
-#pad-knob { position: absolute; width: 46px; height: 46px; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--fire-grad); border: 2px solid rgba(255, 255, 255, 0.75); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); pointer-events: none; }
+#joystick-base {
+  position: absolute;
+  width: 124px;
+  height: 124px;
+  left: 74px;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.03) 100%);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  opacity: 0.9;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+#joystick-base.active {
+  border-color: var(--fire);
+  box-shadow: 0 0 20px rgba(255, 107, 43, 0.26), inset 0 0 18px rgba(0, 0, 0, 0.45);
+}
+#pad-knob {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--fire-grad);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
 
 #action-diamond { display: flex; align-items: center; justify-content: center; gap: 10px; flex: 0 0 auto; touch-action: none; }
 .pad-btn { border-radius: 50%; border: 2px solid var(--line-strong); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 900; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42); touch-action: none; }

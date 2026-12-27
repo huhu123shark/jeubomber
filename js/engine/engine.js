@@ -329,6 +329,21 @@ class BombermanEngine {
     return p.curse === 'micro' ? 1 : p.fire;
   }
 
+  // Scaling progressif des bombes fantômes : doux en early game, plus menaçant en mid/late game
+  getGhostStats() {
+    const total = Math.max(30, this.roundTimeLimit || this.config.timeLimit || 105);
+    const elapsedFrac = Math.max(0, Math.min(1, 1 - (this.timeRemaining / total)));
+    // Cooldown : 5.4s en early -> 2.7s en late
+    const cooldown = +(5.4 - elapsedFrac * 2.7).toFixed(2);
+    // Télégraphe chute : 0.92s en early -> 0.60s en late
+    const dropDuration = +(0.92 - elapsedFrac * 0.32).toFixed(2);
+    // Mèche : 1.70s en early -> 1.05s en late
+    const fuse = +(1.70 - elapsedFrac * 0.65).toFixed(2);
+    // Portée : 1 en early (<35%), 2 en mid (35-80%), 3 en late (>80%)
+    const range = elapsedFrac < 0.35 ? 1 : (elapsedFrac < 0.80 ? 2 : 3);
+    return { cooldown, dropDuration, fuse, range, elapsedFrac };
+  }
+
   isTileSolidForWalk(tx, ty, player) {
     if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) return true;
     const cell = this.grid[ty][tx];
@@ -510,7 +525,10 @@ class BombermanEngine {
     }
 
     for (const b of this.bombs) b.fuse = Math.max(0.05, b.fuse - dt);
-    for (const tb of this.thrownBombs) tb.progress = Math.min(1, tb.progress + dt / 0.62);
+    for (const tb of this.thrownBombs) {
+      const dur = tb.dropDuration || this.getGhostStats().dropDuration || 0.75;
+      tb.progress = Math.min(1, tb.progress + dt / dur);
+    }
     for (const ad of this.airdrops) ad.progress = Math.min(1, ad.progress + dt / 1.1);
     for (let i = this.flames.length - 1; i >= 0; i--) {
       this.flames[i].timer -= dt;
@@ -680,7 +698,7 @@ class BombermanEngine {
         b.id, b.ownerId, b.tx, b.ty, +b.x.toFixed(2), +b.y.toFixed(2),
         +b.fuse.toFixed(2), b.range, b.isRemote ? 1 : 0, b.isRevenge ? 1 : 0
       ]),
-      tb: this.thrownBombs.map((tb) => [tb.id, tb.ownerId, +tb.sx.toFixed(2), +tb.sy.toFixed(2), tb.tx, tb.ty, +tb.progress.toFixed(2)]),
+      tb: this.thrownBombs.map((tb) => [tb.id, tb.ownerId, +tb.sx.toFixed(2), +tb.sy.toFixed(2), tb.tx, tb.ty, +tb.progress.toFixed(2), tb.range || 1]),
       ad: this.airdrops.map((ad) => [ad.id, ad.tx, ad.ty, +ad.progress.toFixed(2), ad.itemType]),
       fl: this.flames.map((f) => [f.tx, f.ty, f.dirX, f.dirY, f.isCenter ? 1 : 0, f.color, +f.timer.toFixed(2), +f.maxTimer.toFixed(2)]),
       fb: this.fallingBlocks.map((fb) => [fb.x, fb.y, +fb.progress.toFixed(2)]),
@@ -726,7 +744,8 @@ class BombermanEngine {
       }));
     }
     if (Array.isArray(snap.tb)) {
-      this.thrownBombs = snap.tb.map((arr) => ({ id: arr[0], ownerId: arr[1], sx: arr[2], sy: arr[3], tx: arr[4], ty: arr[5], progress: arr[6] }));
+      const dur = this.getGhostStats().dropDuration;
+      this.thrownBombs = snap.tb.map((arr) => ({ id: arr[0], ownerId: arr[1], sx: arr[2], sy: arr[3], tx: arr[4], ty: arr[5], progress: arr[6], range: arr[7] || 1, dropDuration: dur }));
     }
     if (Array.isArray(snap.ad)) {
       this.airdrops = snap.ad.map((arr) => ({ id: arr[0], tx: arr[1], ty: arr[2], progress: arr[3], itemType: arr[4] }));
@@ -741,7 +760,7 @@ class BombermanEngine {
         p.moving = !!arr[8]; p.maxBombs = arr[9]; p.fire = arr[10]; p.disconnected = !!arr[11];
         p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.hasRemote = !!arr[14];
         p.curse = arr[15] || null; p.curseTimer = arr[16] || 0; p.revenge = !!arr[17];
-        p.revengeCooldown = arr[18] || 0; p.revengeMaxCd = 2.6;
+        p.revengeCooldown = arr[18] || 0; p.revengeMaxCd = this.getGhostStats().cooldown;
       }
     }
     if (Array.isArray(snap.fl)) {

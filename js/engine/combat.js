@@ -12,8 +12,9 @@ const Combat = (() => {
     if (eng.countActiveBombs(p.id) >= p.maxBombs) return null;
 
     const passSet = new Set();
+    const r = PlayerPhysics.PLAYER_RADIUS + 0.03;
     for (const pl of eng.players) {
-      if (pl.alive && Math.floor(pl.x) === tx && Math.floor(pl.y) === ty) passSet.add(pl.id);
+      if (pl.alive && PlayerPhysics.circleOverlapsTile(pl.x, pl.y, r, tx, ty)) passSet.add(pl.id);
     }
 
     const isRemote = !!p.hasRemote;
@@ -73,14 +74,17 @@ const Combat = (() => {
       if (!found) return;
     }
 
-    p.revengeMaxCd = 2.6;
-    p.revengeCooldown = p.revengeMaxCd;
+    const gStats = eng.getGhostStats();
+    p.revengeMaxCd = gStats.cooldown;
+    p.revengeCooldown = gStats.cooldown;
     eng.thrownBombs.push({
       id: eng.nextBombId++,
       ownerId: p.id,
       sx: p.x, sy: p.y, tx, ty,
       progress: 0,
-      range: 2
+      dropDuration: gStats.dropDuration,
+      fuse: gStats.fuse,
+      range: gStats.range
     });
     sfx.playThrow();
   }
@@ -88,18 +92,21 @@ const Combat = (() => {
   function updateThrownBombs(eng, dt) {
     for (let i = eng.thrownBombs.length - 1; i >= 0; i--) {
       const tb = eng.thrownBombs[i];
-      tb.progress += dt / 0.62;
+      const dur = tb.dropDuration || 0.75;
+      tb.progress += dt / dur;
       if (tb.progress >= 1) {
         eng.thrownBombs.splice(i, 1);
         if (eng.grid[tb.ty][tb.tx] === TILE_EMPTY && !eng.getBombAt(tb.tx, tb.ty)) {
           const passSet = new Set();
+          const r = PlayerPhysics.PLAYER_RADIUS + 0.03;
           for (const pl of eng.players) {
-            if (pl.alive && Math.floor(pl.x) === tb.tx && Math.floor(pl.y) === tb.ty) passSet.add(pl.id);
+            if (pl.alive && PlayerPhysics.circleOverlapsTile(pl.x, pl.y, r, tb.tx, tb.ty)) passSet.add(pl.id);
           }
+          const fuse = tb.fuse || 1.35;
           eng.bombs.push({
             id: tb.id, ownerId: tb.ownerId, tx: tb.tx, ty: tb.ty,
             x: tb.tx + 0.5, y: tb.ty + 0.5,
-            fuse: 1.05, maxFuse: 1.05, range: tb.range,
+            fuse, maxFuse: fuse, range: tb.range || 1,
             isRemote: false, isRevenge: true,
             passThroughPlayers: passSet
           });
@@ -207,7 +214,7 @@ const Combat = (() => {
       if (f.timer > 0.06) {
         for (const p of eng.players) {
           if (!p.alive || p.invulnTimer > 0) continue;
-          if (Math.abs(p.x - (f.tx + 0.5)) < 0.58 && Math.abs(p.y - (f.ty + 0.5)) < 0.58) {
+          if (Math.abs(p.x - (f.tx + 0.5)) < 0.52 && Math.abs(p.y - (f.ty + 0.5)) < 0.52) {
             if (p.shield) {
               p.shield = false;
               p.invulnTimer = 1.1;
@@ -319,9 +326,11 @@ const Combat = (() => {
         killer.fire = Math.max(2, (eng.roundStartRange || 1) + 1);
         killer.speedLevel = Math.min(BM.MAX_SPEED, Math.max(2, (eng.roundStartSpeed || 1) + 1));
         eng.ensureStat(killer.id).revengeKills++;
-        eng.spawnBurst(killer.x, killer.y, '#38bdf8', 18);
-        eng.showBanner('RÉSURRECTION !', `${killer.name} revient équipé`, 1.4);
-        eng.pushKillFeed(`👻 ${killer.name} ressuscite !`, '#38bdf8');
+        // Ne pas polluer l'écran avec les résurrections des autres joueurs (garder le jeu simple & lisible)
+        if (killer.id === eng.localPlayerId) {
+          eng.spawnBurst(killer.x, killer.y, '#00d4ff', 14);
+          eng.showBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
+        }
       }
     } else {
       eng.pushKillFeed(`🪨 ${victim.name} écrasé`, '#94a3b8');

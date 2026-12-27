@@ -1,89 +1,80 @@
 'use strict';
 
 // =========================================================================
-// PHYSIQUE JOUEURS — DÉPLACEMENT LIBRE 360° / DIAGONALES + GLISSADE ANGLES
+// PHYSIQUE JOUEURS — COLLISION CERCLE-VS-CASE SANS BLOCAGE + GLISSADE ANGLES
 // =========================================================================
 
 const PlayerPhysics = (() => {
   // Rayon de collision doux (< 0.5 pour passer facilement entre deux piliers)
-  const PLAYER_RADIUS = 0.32;
+  const PLAYER_RADIUS = 0.31;
 
-  function overlapsSolidAt(eng, p, cx, cy, r = PLAYER_RADIUS) {
-    const minTx = Math.floor(cx - r);
-    const maxTx = Math.floor(cx + r);
-    const minTy = Math.floor(cy - r);
-    const maxTy = Math.floor(cy + r);
-    for (let ty = minTy; ty <= maxTy; ty++) {
-      for (let tx = minTx; tx <= maxTx; tx++) {
-        if (!eng.isTileSolidForWalk(tx, ty, p)) continue;
-        // Distance la plus proche entre le centre du cercle et la case carrée [tx, tx+1] x [ty, ty+1]
-        const closestX = Math.max(tx, Math.min(cx, tx + 1));
-        const closestY = Math.max(ty, Math.min(cy, ty + 1));
-        const dx = cx - closestX;
-        const dy = cy - closestY;
-        if (dx * dx + dy * dy < r * r) return true;
-      }
-    }
-    return false;
+  function circleOverlapsTile(cx, cy, r, tx, ty) {
+    const closestX = Math.max(tx, Math.min(cx, tx + 1));
+    const closestY = Math.max(ty, Math.min(cy, ty + 1));
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    return (dx * dx + dy * dy) < (r * r);
   }
 
-  // Résout le mouvement sur un axe avec glissade automatique autour d'un coin de pilier
-  function moveWithSlide(eng, p, dx, dy) {
-    const maxCornerNudge = Math.hypot(dx, dy) * 0.85 + 0.001;
+  // Résolution géométrique exacte cercle vs toutes les cases solides autour (impossible de rester bloqué)
+  function resolveSolidCollisions(eng, p, r = PLAYER_RADIUS) {
+    for (let iter = 0; iter < 3; iter++) {
+      let pushed = false;
+      const minTx = Math.floor(p.x - r) - 1;
+      const maxTx = Math.floor(p.x + r) + 1;
+      const minTy = Math.floor(p.y - r) - 1;
+      const maxTy = Math.floor(p.y + r) + 1;
 
-    // 1. Axe X
-    if (dx !== 0) {
-      const tryX = p.x + dx;
-      if (!overlapsSolidAt(eng, p, tryX, p.y)) {
-        p.x = tryX;
-      } else {
-        // Si on pousse purement horizontalement contre un coin, aide douce vers le couloir ouvert
-        if (Math.abs(dy) < Math.abs(dx) * 0.35) {
-          const baseTy = Math.floor(p.y);
-          const offset = p.y - (baseTy + 0.5);
-          if (Math.abs(offset) > 0.05 && Math.abs(offset) < 0.48) {
-            const sign = Math.sign(offset);
-            if (!overlapsSolidAt(eng, p, tryX, baseTy + sign + 0.5)) {
-              const nudgedY = p.y + sign * Math.min(maxCornerNudge, 0.5 - Math.abs(offset) + 0.1);
-              if (!overlapsSolidAt(eng, p, p.x, nudgedY)) p.y = nudgedY;
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          if (!eng.isTileSolidForWalk(tx, ty, p)) continue;
+          const closestX = Math.max(tx, Math.min(p.x, tx + 1));
+          const closestY = Math.max(ty, Math.min(p.y, ty + 1));
+          let dx = p.x - closestX;
+          let dy = p.y - closestY;
+          const distSq = dx * dx + dy * dy;
+
+          if (distSq < r * r) {
+            pushed = true;
+            if (distSq > 1e-8) {
+              const dist = Math.sqrt(distSq);
+              const overlap = r - dist;
+              p.x += (dx / dist) * overlap;
+              p.y += (dy / dist) * overlap;
+            } else {
+              // Centre exactement à l'intérieur de la case : éjection vers le bord le plus proche
+              const dl = p.x - tx;
+              const dr = (tx + 1) - p.x;
+              const dt = p.y - ty;
+              const db = (ty + 1) - p.y;
+              const m = Math.min(dl, dr, dt, db);
+              if (m === dl) p.x = tx - r;
+              else if (m === dr) p.x = tx + 1 + r;
+              else if (m === dt) p.y = ty - r;
+              else p.y = ty + 1 + r;
             }
           }
         }
-        // Avance au plus près du mur sans traverser
-        const stepX = Math.sign(dx) * 0.02;
-        while (Math.abs(p.x - tryX) > 0.02 && !overlapsSolidAt(eng, p, p.x + stepX, p.y)) {
-          p.x += stepX;
-        }
       }
+      if (!pushed) break;
     }
 
-    // 2. Axe Y
-    if (dy !== 0) {
-      const tryY = p.y + dy;
-      if (!overlapsSolidAt(eng, p, p.x, tryY)) {
-        p.y = tryY;
-      } else {
-        if (Math.abs(dx) < Math.abs(dy) * 0.35) {
-          const baseTx = Math.floor(p.x);
-          const offset = p.x - (baseTx + 0.5);
-          if (Math.abs(offset) > 0.05 && Math.abs(offset) < 0.48) {
-            const sign = Math.sign(offset);
-            if (!overlapsSolidAt(eng, p, baseTx + sign + 0.5, tryY)) {
-              const nudgedX = p.x + sign * Math.min(maxCornerNudge, 0.5 - Math.abs(offset) + 0.1);
-              if (!overlapsSolidAt(eng, p, nudgedX, p.y)) p.x = nudgedX;
-            }
-          }
-        }
-        const stepY = Math.sign(dy) * 0.02;
-        while (Math.abs(p.y - tryY) > 0.02 && !overlapsSolidAt(eng, p, p.x, p.y + stepY)) {
-          p.y += stepY;
-        }
-      }
-    }
+    p.x = Math.max(1 + r, Math.min(eng.cols - 1 - r, p.x));
+    p.y = Math.max(1 + r, Math.min(eng.rows - 1 - r, p.y));
+  }
 
-    // Sécurité limites intérieures
-    p.x = Math.max(1 + PLAYER_RADIUS, Math.min(eng.cols - 1 - PLAYER_RADIUS, p.x));
-    p.y = Math.max(1 + PLAYER_RADIUS, Math.min(eng.rows - 1 - PLAYER_RADIUS, p.y));
+  function moveAndSlide(eng, p, stepX, stepY) {
+    // Déplacement libre en sous-pas courts pour éviter tout saut d'angle en grande vitesse
+    const totalDist = Math.hypot(stepX, stepY);
+    const subSteps = Math.max(1, Math.ceil(totalDist / 0.14));
+    const sx = stepX / subSteps;
+    const sy = stepY / subSteps;
+
+    for (let i = 0; i < subSteps; i++) {
+      p.x += sx;
+      p.y += sy;
+      resolveSolidCollisions(eng, p, PLAYER_RADIUS);
+    }
   }
 
   function updateAlivePlayer(eng, p, inp, dt) {
@@ -94,7 +85,7 @@ const PlayerPhysics = (() => {
       p.curseTimer = Math.max(0, p.curseTimer - dt);
       if (p.curseTimer <= 0) {
         p.curse = null;
-        eng.addFloatingText(p.x, p.y - 0.5, 'Malédiction finie', '#c4b5fd');
+        if (p.id === eng.localPlayerId) eng.addFloatingText(p.x, p.y - 0.5, 'Malédiction finie', '#c4b5fd');
       }
     }
 
@@ -106,24 +97,22 @@ const PlayerPhysics = (() => {
       return;
     }
 
-    // Libère la traversée des bombes dès que le joueur est sorti de leur rayon
+    // Ne retire passThrough QUE lorsque le cercle du joueur a COMPLÈTEMENT quitté la case de la bombe !
+    // Empêche 100% des blocages en diagonale après avoir posé une bombe.
     for (const b of eng.bombs) {
       if (b.passThroughPlayers && b.passThroughPlayers.has(p.id)) {
-        const dx = p.x - (b.tx + 0.5);
-        const dy = p.y - (b.ty + 0.5);
-        if (Math.hypot(dx, dy) > 0.80) {
+        if (!circleOverlapsTile(p.x, p.y, PLAYER_RADIUS + 0.03, b.tx, b.ty)) {
           b.passThroughPlayers.delete(p.id);
         }
       }
     }
 
     const invSign = p.curse === 'invert' ? -1 : 1;
-    let rawDx = (inp.dx || 0) * invSign;
-    let rawDy = (inp.dy || 0) * invSign;
+    const rawDx = (inp.dx || 0) * invSign;
+    const rawDy = (inp.dy || 0) * invSign;
     const rawLen = Math.hypot(rawDx, rawDy);
     const hasInput = rawLen > 0.12;
 
-    // Normalisation parfaite pour des diagonales à la même vitesse que les lignes droites
     let wishX = 0;
     let wishY = 0;
     if (hasInput) {
@@ -138,8 +127,7 @@ const PlayerPhysics = (() => {
     let vx = 0;
     let vy = 0;
     if (isIce) {
-      // Inertie douce et agréable sur la glace (accélération / freinage progressifs)
-      const accel = hasInput ? 7.5 : 3.2;
+      const accel = hasInput ? 7.8 : 3.4;
       const blend = 1 - Math.exp(-accel * dt);
       p.iceVx = (p.iceVx || 0) + (wishX * maxSpd - (p.iceVx || 0)) * blend;
       p.iceVy = (p.iceVy || 0) + (wishY * maxSpd - (p.iceVy || 0)) * blend;
@@ -150,7 +138,6 @@ const PlayerPhysics = (() => {
       vx = p.iceVx;
       vy = p.iceVy;
     } else {
-      // Réponse immédiate et ultra fluide sans inertie parasite hors glace
       vx = wishX * maxSpd;
       vy = wishY * maxSpd;
       p.iceVx = 0;
@@ -163,7 +150,7 @@ const PlayerPhysics = (() => {
       if (Math.abs(vx) >= Math.abs(vy)) p.dir = vx < 0 ? 2 : 3;
       else p.dir = vy < 0 ? 0 : 1;
       p.animTime += dt * (spd * 2.1);
-      moveWithSlide(eng, p, vx * dt, vy * dt);
+      moveAndSlide(eng, p, vx * dt, vy * dt);
     }
 
     const ptx = Math.floor(p.x);
@@ -182,20 +169,20 @@ const PlayerPhysics = (() => {
   }
 
   function enterRevengeMode(eng, p) {
-    // Le joueur devient un Fantôme Vengeur qui plane librement dans l'arène
+    const gStats = eng.getGhostStats();
     p.x = Math.max(1.5, Math.min(eng.cols - 1.5, p.x));
     p.y = Math.max(1.5, Math.min(eng.rows - 1.5, p.y));
     p.revenge = true;
     p.revengeUsed = true;
-    p.revengeCooldown = 1.1;
-    p.revengeMaxCd = 2.6;
+    p.revengeMaxCd = gStats.cooldown;
+    p.revengeCooldown = Math.max(1.5, gStats.cooldown * 0.55);
     p.moving = false;
     p.iceVx = 0;
     p.iceVy = 0;
-    eng.addFloatingText(p.x, p.y - 0.45, 'FANTÔME !', '#00d4ff');
     eng.emitEvent('ghost_enter', { playerId: p.id });
     if (p.id === eng.localPlayerId && !eng.networkMode) {
       sfx.playGhostEnter();
+      eng.addFloatingText(p.x, p.y - 0.45, 'FANTÔME !', '#00d4ff');
       eng.showBanner('TU ES FANTÔME !', 'Plane librement · Espace = Frappe (1 kill = retour)', 2.4);
     }
   }
@@ -208,13 +195,12 @@ const PlayerPhysics = (() => {
     const minY = 1.5;
     const maxY = eng.rows - 1.5;
 
-    // Vol spectral 360° ultra fluide dans toute l'arène (traverse blocs et bombes)
     const rx = inp.dx || 0;
     const ry = inp.dy || 0;
     const rawLen = Math.hypot(rx, ry);
     if (rawLen > 0.12) {
       const mag = Math.min(1, rawLen);
-      const spd = 5.6 * mag * dt;
+      const spd = 5.4 * mag * dt;
       const nx = rx / rawLen;
       const ny = ry / rawLen;
       p.x = Math.max(minX, Math.min(maxX, p.x + nx * spd));
@@ -252,12 +238,18 @@ const PlayerPhysics = (() => {
           eng.ensureStat(a.id).cursesPassed++;
           sfx.playPickup(false);
           eng.addFloatingText(b.x, b.y - 0.55, 'Malédiction passée !', '#d8b4fe');
-          eng.pushKillFeed(`💀 ${a.name} refile sa malédiction à ${b.name}`, '#d8b4fe');
           break;
         }
       }
     }
   }
 
-  return { updateAlivePlayer, enterRevengeMode, updateRevengePlayer, updateCurseTransfers };
+  return {
+    PLAYER_RADIUS,
+    circleOverlapsTile,
+    updateAlivePlayer,
+    enterRevengeMode,
+    updateRevengePlayer,
+    updateCurseTransfers
+  };
 })();

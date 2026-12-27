@@ -166,6 +166,9 @@ const HUD = (() => {
           }
         } else if (curState === 'alive' && lastLocalState === 'ghost') {
           try { sfx.playShield(); } catch (e) {}
+          if (engine.networkMode) {
+            engine.showBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
+          }
         } else if (curState === 'dead' && lastLocalState !== 'dead') {
           engine.showBanner('ÉLIMINÉ', 'Fin de la manche en cours…', 1.7);
         }

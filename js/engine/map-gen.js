@@ -189,14 +189,20 @@ const MapGen = (() => {
       }
     }
 
-    // Garantir que chaque spawn dispose d'un espace d'esquive d'au moins 3 cases non-HARD
-    ensureSpawnEscapePocket(grid, spawns, cols, rows);
+    // Garantir que chaque spawn dispose d'un coude en L libre (jamais enfermé ni en ligne droite)
+    ensureSpawnSafeLPocket(grid, spawns, cols, rows, safeSet);
 
     // Garantir par BFS que 100% des spawns sont connectés entre eux (aucun joueur enfermé)
     ensureSpawnsConnected(grid, spawns, cols, rows);
 
     // Supprimer les poches isolées de cases vides entourées de murs indestructibles
     pruneIsolatedPockets(grid, spawns, cols, rows);
+
+    // Re-vérifier qu'aucune case de safeSet n'a été remplie
+    for (const key of safeSet) {
+      const [sx, sy] = key.split(',').map(Number);
+      if (inBoundsInner(sx, sy, cols, rows)) grid[sy][sx] = TILE_EMPTY;
+    }
 
     // Densité légèrement variée à chaque manche pour éviter la répétition
     const baseDensity = mapType === 'open' ? 0.56 : (mapType === 'ice' ? 0.60 : 0.68);
@@ -234,45 +240,73 @@ const MapGen = (() => {
     return x > 0 && y > 0 && x < cols - 1 && y < rows - 1;
   }
 
-  function countReachableNonHard(grid, sx, sy, cols, rows, limit = 8) {
-    const visited = new Set([`${sx},${sy}`]);
-    const q = [{ x: sx, y: sy }];
-    while (q.length > 0 && visited.size < limit) {
-      const cur = q.shift();
-      for (const d of DIRS) {
-        const nx = cur.x + d.dx;
-        const ny = cur.y + d.dy;
-        const k = `${nx},${ny}`;
-        if (!inBoundsInner(nx, ny, cols, rows) || visited.has(k) || grid[ny][nx] === TILE_HARD) continue;
-        visited.add(k);
-        q.push({ x: nx, y: ny });
-      }
-    }
-    return visited.size;
-  }
+  function ensureSpawnSafeLPocket(grid, spawns, cols, rows, safeSet) {
+    const horiz = [{ dx: -1, dy: 0 }, { dx: 1, dy: 0 }];
+    const vert  = [{ dx: 0, dy: -1 }, { dx: 0, dy: 1 }];
 
-  function ensureSpawnEscapePocket(grid, spawns, cols, rows) {
     for (const sp of spawns) {
       grid[sp.y][sp.x] = TILE_EMPTY;
-      // Garantir au moins 2 sorties immédiates et un coin libre (au moins 4 cases accessibles)
-      let openAdj = DIRS.filter((d) => inBoundsInner(sp.x + d.dx, sp.y + d.dy, cols, rows) && grid[sp.y + d.dy][sp.x + d.dx] !== TILE_HARD);
-      for (const d of DIRS) {
-        if (openAdj.length >= 2) break;
-        const nx = sp.x + d.dx;
-        const ny = sp.y + d.dy;
-        if (inBoundsInner(nx, ny, cols, rows) && grid[ny][nx] === TILE_HARD) {
-          grid[ny][nx] = TILE_EMPTY;
-          openAdj.push(d);
+      safeSet.add(`${sp.x},${sp.y}`);
+
+      // Protéger tous les voisins orthogonaux non-HARD immédiats
+      const openH = [];
+      const openV = [];
+      for (const d of horiz) {
+        const nx = sp.x + d.dx, ny = sp.y + d.dy;
+        if (inBoundsInner(nx, ny, cols, rows) && grid[ny][nx] !== TILE_HARD) {
+          openH.push({ x: nx, y: ny });
+          safeSet.add(`${nx},${ny}`);
         }
       }
-      if (countReachableNonHard(grid, sp.x, sp.y, cols, rows, 5) < 4) {
-        for (const d of DIRS) {
-          const bx = sp.x + d.dx * 2;
-          const by = sp.y + d.dy * 2;
-          const ax = sp.x + d.dx;
-          const ay = sp.y + d.dy;
-          if (inBoundsInner(ax, ay, cols, rows)) grid[ay][ax] = TILE_EMPTY;
-          if (inBoundsInner(bx, by, cols, rows)) grid[by][bx] = TILE_EMPTY;
+      for (const d of vert) {
+        const nx = sp.x + d.dx, ny = sp.y + d.dy;
+        if (inBoundsInner(nx, ny, cols, rows) && grid[ny][nx] !== TILE_HARD) {
+          openV.push({ x: nx, y: ny });
+          safeSet.add(`${nx},${ny}`);
+        }
+      }
+
+      // Déjà un coude en L (1 voisin horizontal + 1 voisin vertical libres) : on peut toujours esquiver !
+      if (openH.length >= 1 && openV.length >= 1) continue;
+
+      // Sinon, vérifier si depuis un voisin ouvert on peut tourner à 90° (L décalé : sp -> A -> B)
+      let foundL = false;
+      const allOpen = [...openH, ...openV];
+      for (const a of allOpen) {
+        const isStepH = a.y === sp.y;
+        const perp = isStepH ? vert : horiz;
+        for (const d of perp) {
+          const bx = a.x + d.dx, by = a.y + d.dy;
+          if (inBoundsInner(bx, by, cols, rows) && grid[by][bx] !== TILE_HARD) {
+            safeSet.add(`${a.x},${a.y}`);
+            safeSet.add(`${bx},${by}`);
+            foundL = true;
+            break;
+          }
+        }
+        if (foundL) break;
+      }
+      if (foundL) continue;
+
+      // En dernier recours (spawn coincé dans un couloir droit ou un cul-de-sac), on creuse un vrai coude en L
+      if (openH.length === 0) {
+        for (const d of horiz) {
+          const nx = sp.x + d.dx, ny = sp.y + d.dy;
+          if (inBoundsInner(nx, ny, cols, rows)) {
+            grid[ny][nx] = TILE_EMPTY;
+            safeSet.add(`${nx},${ny}`);
+            break;
+          }
+        }
+      }
+      if (openV.length === 0) {
+        for (const d of vert) {
+          const nx = sp.x + d.dx, ny = sp.y + d.dy;
+          if (inBoundsInner(nx, ny, cols, rows)) {
+            grid[ny][nx] = TILE_EMPTY;
+            safeSet.add(`${nx},${ny}`);
+            break;
+          }
         }
       }
     }

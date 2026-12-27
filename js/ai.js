@@ -1,38 +1,12 @@
 'use strict';
 
 // =========================================================================
-// INTELLIGENCE ARTIFICIELLE (BOTS ARÈNE + CHARIOT VENGEANCE + DÉTONATEUR)
+// INTELLIGENCE ARTIFICIELLE — GUIDAGE FLUIDE, ANTI-BLOCAGE & ESQUIVE
 // =========================================================================
 
 const BombermanAI = (() => {
-  function buildDangerMap(engine) {
-    const danger = Array.from({ length: engine.rows }, () => new Uint8Array(engine.cols));
-    for (const f of engine.flames) if (danger[f.ty]) danger[f.ty][f.tx] = 2;
-    for (const fb of engine.fallingBlocks) if (danger[fb.y]) danger[fb.y][fb.x] = 2;
-
-    for (const b of engine.bombs) {
-      const bx = b.tx;
-      const by = b.ty;
-      if (danger[by]) danger[by][bx] = 2;
-      for (const d of DIRS) {
-        for (let s = 1; s <= b.range; s++) {
-          const nx = bx + d.dx * s;
-          const ny = by + d.dy * s;
-          if (nx < 0 || ny < 0 || nx >= engine.cols || ny >= engine.rows) break;
-          const cell = engine.grid[ny][nx];
-          if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
-          danger[ny][nx] = 1;
-          if (cell === TILE_SOFT) break;
-        }
-      }
-    }
-    return danger;
-  }
-
-  function canEscapeBombAt(engine, p, bx, by, baseDanger) {
-    const simDanger = baseDanger.map((row) => Uint8Array.from(row));
-    simDanger[by][bx] = 1;
-    const range = engine.getEffectiveRange(p);
+  function markBlast(engine, danger, bx, by, range, centerLevel = 2) {
+    if (danger[by]) danger[by][bx] = Math.max(danger[by][bx], centerLevel);
     for (const d of DIRS) {
       for (let s = 1; s <= range; s++) {
         const nx = bx + d.dx * s;
@@ -40,10 +14,30 @@ const BombermanAI = (() => {
         if (nx < 0 || ny < 0 || nx >= engine.cols || ny >= engine.rows) break;
         const cell = engine.grid[ny][nx];
         if (cell === TILE_HARD || cell === TILE_PRESSURE) break;
-        simDanger[ny][nx] = 1;
+        danger[ny][nx] = Math.max(danger[ny][nx], 1);
         if (cell === TILE_SOFT) break;
       }
     }
+  }
+
+  function buildDangerMap(engine) {
+    const danger = Array.from({ length: engine.rows }, () => new Uint8Array(engine.cols));
+    for (const f of engine.flames) if (danger[f.ty]) danger[f.ty][f.tx] = 2;
+    for (const fb of engine.fallingBlocks) if (danger[fb.y]) danger[fb.y][fb.x] = 2;
+
+    for (const b of engine.bombs) {
+      markBlast(engine, danger, b.tx, b.ty, b.range, 2);
+    }
+    // Esquive aussi les frappes fantômes télégraphées qui arrivent !
+    for (const tb of engine.thrownBombs) {
+      markBlast(engine, danger, tb.tx, tb.ty, tb.range || 2, 1);
+    }
+    return danger;
+  }
+
+  function canEscapeBombAt(engine, p, bx, by, baseDanger) {
+    const simDanger = baseDanger.map((row) => Uint8Array.from(row));
+    markBlast(engine, simDanger, bx, by, engine.getEffectiveRange(p), 1);
 
     const visited = new Set([`${bx},${by}`]);
     const q = [{ x: bx, y: by, dist: 0 }];
@@ -71,14 +65,35 @@ const BombermanAI = (() => {
     const tx = Math.floor(p.x);
     const ty = Math.floor(p.y);
     const diff = engine.config.aiDifficulty;
-    const reactionInterval = diff === 'hard' ? 0.08 : (diff === 'normal' ? 0.16 : 0.28);
+    const reactionInterval = diff === 'hard' ? 0.08 : (diff === 'normal' ? 0.15 : 0.25);
+
+    // Détection anti-blocage : si le bot n'a quasiment pas bougé en 0.35s, on réinitialise son objectif
+    if (p.aiLastX === undefined) { p.aiLastX = p.x; p.aiLastY = p.y; p.aiStuckTimer = 0; }
+    const movedDist = Math.hypot(p.x - p.aiLastX, p.y - p.aiLastY);
+    if (movedDist < 0.025 && p.aiGoal) {
+      p.aiStuckTimer = (p.aiStuckTimer || 0) + FIXED_DT;
+      if (p.aiStuckTimer > 0.32) {
+        p.aiGoal = null;
+        p.aiDecisionTimer = 0;
+        p.aiStuckTimer = 0;
+      }
+    } else {
+      p.aiStuckTimer = 0;
+      p.aiLastX = p.x;
+      p.aiLastY = p.y;
+    }
 
     const reachedGoal = !p.aiGoal || (
-      Math.abs(p.aiGoal.x + 0.5 - p.x) < 0.12 &&
-      Math.abs(p.aiGoal.y + 0.5 - p.y) < 0.12
+      Math.abs(p.aiGoal.x + 0.5 - p.x) < 0.14 &&
+      Math.abs(p.aiGoal.y + 0.5 - p.y) < 0.14
     );
+    const goalBlocked = p.aiGoal && (
+      engine.isTileSolidForWalk(p.aiGoal.x, p.aiGoal.y, p) ||
+      (danger[ty][tx] === 0 && danger[p.aiGoal.y] && danger[p.aiGoal.y][p.aiGoal.x] > 0)
+    );
+
     p.aiDecisionTimer -= FIXED_DT;
-    if (p.aiDecisionTimer <= 0 || reachedGoal) {
+    if (p.aiDecisionTimer <= 0 || reachedGoal || goalBlocked) {
       p.aiDecisionTimer = reactionInterval;
       p.aiWantBomb = false;
 
@@ -90,7 +105,7 @@ const BombermanAI = (() => {
 
       while (queue.length > 0) {
         const cur = queue.shift();
-        if (cur.dist > 12) break;
+        if (cur.dist > 14) break;
 
         const isSafe = danger[cur.y][cur.x] === 0;
         if (isSafe && !bestSafe) bestSafe = cur;
@@ -103,7 +118,7 @@ const BombermanAI = (() => {
         if (isSafe && !bestAttack && cur.dist <= 6) {
           const nearSoft = DIRS.some((d) => engine.grid[cur.y + d.dy] && engine.grid[cur.y + d.dy][cur.x + d.dx] === TILE_SOFT);
           const nearEnemy = engine.players.some(
-            (o) => o.alive && o.id !== p.id && Math.hypot(o.x - (cur.x + 0.5), o.y - (cur.y + 0.5)) <= (engine.getEffectiveRange(p) + 0.5)
+            (o) => o.alive && o.id !== p.id && Math.hypot(o.x - (cur.x + 0.5), o.y - (cur.y + 0.5)) <= (engine.getEffectiveRange(p) + 0.6)
           );
           if (nearEnemy || nearSoft) bestAttack = cur;
         }
@@ -153,19 +168,36 @@ const BombermanAI = (() => {
       if (ready) out.btnB = true;
     }
 
+    // Guidage bi-axial lisse : centre le bot dans le couloir en avançant vers la case cible (jamais coincé entre 2 cases !)
     const goalX = p.aiGoal ? p.aiGoal.x : tx;
     const goalY = p.aiGoal ? p.aiGoal.y : ty;
     const targetX = goalX + 0.5;
     const targetY = goalY + 0.5;
-    if (Math.abs(targetX - p.x) > 0.06) out.dx = Math.sign(targetX - p.x);
-    else if (Math.abs(targetY - p.y) > 0.06) out.dy = Math.sign(targetY - p.y);
+    const errX = targetX - p.x;
+    const errY = targetY - p.y;
+
+    if (Math.hypot(errX, errY) > 0.05) {
+      if (goalX !== tx && goalY === ty) {
+        // Déplacement horizontal : aligne d'abord doucement Y sur le centre du couloir
+        const offY = (ty + 0.5) - p.y;
+        out.dx = Math.abs(offY) > 0.24 ? Math.sign(errX) * 0.35 : Math.sign(errX);
+        out.dy = Math.abs(offY) > 0.04 ? Math.max(-1, Math.min(1, offY * 4.5)) : 0;
+      } else if (goalY !== ty && goalX === tx) {
+        // Déplacement vertical : aligne d'abord doucement X sur le centre du couloir
+        const offX = (tx + 0.5) - p.x;
+        out.dy = Math.abs(offX) > 0.24 ? Math.sign(errY) * 0.35 : Math.sign(errY);
+        out.dx = Math.abs(offX) > 0.04 ? Math.max(-1, Math.min(1, offX * 4.5)) : 0;
+      } else {
+        out.dx = Math.max(-1, Math.min(1, errX * 4));
+        out.dy = Math.max(-1, Math.min(1, errY * 4));
+      }
+    }
 
     return out;
   }
 
   function computeRevengeInput(engine, p) {
     const out = emptyInput();
-    // Cherche le joueur vivant le plus proche pour une frappe précise
     let target = null;
     let bestD = Infinity;
     for (const pl of engine.players) {

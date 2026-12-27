@@ -85,33 +85,30 @@ const InputController = (() => {
     let padPointerId = null;
     let padOriginX = 0;
     let padOriginY = 0;
-    const maxRadius = 42;
+    const maxRadius = 46;
+    const deadzone = 7;
 
     function resetJoystickVisual() {
       joyBase.classList.remove('active');
-      joyBase.style.left = '';
-      joyBase.style.top = '';
       padKnob.style.transform = 'translate(-50%, -50%)';
     }
 
+    function updateFixedOrigin() {
+      const baseRect = joyBase.getBoundingClientRect();
+      padOriginX = baseRect.left + baseRect.width * 0.5;
+      padOriginY = baseRect.top + baseRect.height * 0.5;
+    }
+
     function handlePadPointer(clientX, clientY, isStart = false) {
-      const rect = padZone.getBoundingClientRect();
       if (isStart) {
-        padOriginX = clientX;
-        padOriginY = clientY;
-        joyBase.style.left = `${clientX - rect.left}px`;
-        joyBase.style.top = `${clientY - rect.top}px`;
+        // Joystick ANCRÉ : ne dérive jamais pendant le déplacement du pouce !
+        updateFixedOrigin();
         joyBase.classList.add('active');
-        padKnob.style.transform = 'translate(-50%, -50%)';
-        inputState.touchDx = 0;
-        inputState.touchDy = 0;
-        return;
       }
 
       const rx = clientX - padOriginX;
       const ry = clientY - padOriginY;
       const dist = Math.hypot(rx, ry);
-      const deadzone = 8;
       if (dist < deadzone) {
         inputState.touchDx = 0;
         inputState.touchDy = 0;
@@ -119,20 +116,12 @@ const InputController = (() => {
         return;
       }
 
-      if (dist > maxRadius) {
-        const pull = dist - maxRadius;
-        padOriginX += (rx / dist) * pull;
-        padOriginY += (ry / dist) * pull;
-        joyBase.style.left = `${padOriginX - rect.left}px`;
-        joyBase.style.top = `${padOriginY - rect.top}px`;
-      }
-
       const nr = Math.min(maxRadius, dist);
-      padKnob.style.transform = `translate(calc(-50% + ${(rx / dist) * nr}px), calc(-50% + ${(ry / dist) * nr}px))`;
-
-      const mag = Math.min(1, (dist - deadzone) / (maxRadius - deadzone));
       const nx = rx / dist;
       const ny = ry / dist;
+      padKnob.style.transform = `translate(calc(-50% + ${(nx * nr).toFixed(1)}px), calc(-50% + ${(ny * nr).toFixed(1)}px))`;
+
+      const mag = Math.min(1, (dist - deadzone) / (maxRadius - deadzone));
       inputState.touchDx = +(nx * mag).toFixed(3);
       inputState.touchDy = +(ny * mag).toFixed(3);
       inputState.touchLastAxis = Math.abs(nx) >= Math.abs(ny) ? 'x' : 'y';
