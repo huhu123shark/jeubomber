@@ -68,17 +68,18 @@ const MapGen = (() => {
   }
 
   function buildItemDeck(softCount, rng, enableSkulls, mutator = 'none') {
-    const ratio = mutator === 'loot_rain' ? 0.68 : 0.52;
+    const ratio = mutator === 'loot_rain' ? 0.68 : 0.54;
     const total = Math.min(softCount, Math.max(5, Math.round(softCount * ratio)));
     const deck = [];
     for (let i = 0; i < total; i++) {
       const r = rng();
-      if (r < 0.30) deck.push('bomb_up');
-      else if (r < 0.58) deck.push('range_up');
-      else if (r < 0.78) deck.push('speed_up');
-      else if (r < 0.88) deck.push('shield');
-      else if (r < 0.95) deck.push('remote');
-      else deck.push(enableSkulls ? 'skull' : 'speed_up');
+      if (r < 0.27) deck.push('bomb_up');
+      else if (r < 0.52) deck.push('range_up');
+      else if (r < 0.70) deck.push('speed_up');
+      else if (r < 0.79) deck.push('shield');
+      else if (r < 0.86) deck.push('remote');
+      else if (r < 0.93) deck.push('napalm');
+      else deck.push(enableSkulls ? 'skull' : 'napalm');
     }
     for (let i = deck.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
@@ -132,7 +133,7 @@ const MapGen = (() => {
           grid[y][x] = TILE_HARD;
           continue;
         }
-        if (mapType === 'classic' || mapType === 'ice') {
+        if (mapType === 'classic' || mapType === 'ice' || mapType === 'blackout') {
           if (x % 2 === 0 && y % 2 === 0) grid[y][x] = TILE_HARD;
         } else if (mapType === 'open') {
           if (x % 4 === 0 && y % 4 === 0) grid[y][x] = TILE_HARD;
@@ -205,7 +206,7 @@ const MapGen = (() => {
     }
 
     // Densité légèrement variée à chaque manche pour éviter la répétition
-    const baseDensity = mapType === 'open' ? 0.56 : (mapType === 'ice' ? 0.60 : 0.68);
+    const baseDensity = mapType === 'open' ? 0.56 : (mapType === 'blackout' ? 0.50 : (mapType === 'ice' ? 0.60 : 0.68));
     const softDensity = baseDensity + (rng() - 0.5) * 0.16;
     const softCoords = [];
     for (let y = 1; y < rows - 1; y++) {

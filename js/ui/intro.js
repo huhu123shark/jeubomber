@@ -6,6 +6,7 @@
 
 const MatchIntro = (() => {
   let active = false;
+  let startedAtMs = 0;
   let timers = [];
   let intervals = [];
   let finishCb = null;
@@ -30,6 +31,8 @@ const MatchIntro = (() => {
 
   function skip() {
     if (!active || engine.networkMode) return;
+    // Petit délai de grâce (380 ms) pour qu'un appui Espace en fin de manche ne zappe pas la manche suivante !
+    if (performance.now() - startedAtMs < 380) return;
     const cb = finishCb;
     hide();
     engine.requestSkipIntro();
@@ -98,8 +101,9 @@ const MatchIntro = (() => {
     if (!el) return;
 
     const round = opts.round || engine.roundNumber || 1;
-    const totalMs = Math.max(2200, opts.durationMs || 3550);
+    const totalMs = Math.max(2600, opts.durationMs || 5200);
     const isMulti = !!engine.networkMode;
+    startedAtMs = performance.now();
     const mapKey = opts.map || engine.effectiveMap || 'classic';
     const presetKey = opts.preset || engine.effectivePreset || 'classic';
     const mutKey = opts.mutator || engine.roundMutator || 'none';
@@ -204,25 +208,25 @@ const MatchIntro = (() => {
     const cMut = document.getElementById('introCardMutator');
     [cMap, cPre, cMut].forEach((c) => c && c.classList.remove('locked', 'spinning'));
 
-    // Afficher l'overlay
-    el.classList.remove('hidden');
+    // Afficher l'overlay (reset propre pour ne jamais bugger entre deux manches)
+    el.classList.remove('visible', 'hidden');
     void el.offsetWidth;
     el.classList.add('visible');
 
-    // Lancer les 3 roulettes en cascade
-    runRouletteSlot({ cardEl: cMap, pool: mapPool, finalItem: finalMap, isRandom: randomMap, lockDelayMs: Math.round(totalMs * 0.25), pitch: 0.9, onTickSound: true });
-    runRouletteSlot({ cardEl: cPre, pool: presetPool, finalItem: finalPre, isRandom: randomPreset, lockDelayMs: Math.round(totalMs * 0.44), pitch: 1.08, onTickSound: false });
-    runRouletteSlot({ cardEl: cMut, pool: mutPool, finalItem: finalMut, isRandom: randomMut, lockDelayMs: Math.round(totalMs * 0.64), pitch: 1.28, onTickSound: true });
+    // Lancer les 3 roulettes en cascade (fin à ~48 % du temps -> laisse ~2.5 s pour lire !)
+    runRouletteSlot({ cardEl: cMap, pool: mapPool, finalItem: finalMap, isRandom: randomMap, lockDelayMs: Math.round(totalMs * 0.19), pitch: 0.9, onTickSound: true });
+    runRouletteSlot({ cardEl: cPre, pool: presetPool, finalItem: finalPre, isRandom: randomPreset, lockDelayMs: Math.round(totalMs * 0.34), pitch: 1.08, onTickSound: false });
+    runRouletteSlot({ cardEl: cMut, pool: mutPool, finalItem: finalMut, isRandom: randomMut, lockDelayMs: Math.round(totalMs * 0.49), pitch: 1.28, onTickSound: true });
 
-    // Compte à rebours final punchy ("PRÊT !" → "GO !")
+    // Compte à rebours final punchy dans les ~1.6 dernières secondes
     const goBadge = document.getElementById('introGoLabel');
     if (goBadge) {
       goBadge.textContent = '';
       goBadge.classList.remove('show');
     }
     const cdSteps = ['3', '2', '1'];
-    const cdStart = Math.round(totalMs * 0.66);
-    const cdStepMs = Math.max(240, Math.floor((totalMs - cdStart - 160) / 3));
+    const cdStart = Math.round(totalMs * 0.68);
+    const cdStepMs = Math.max(320, Math.floor((totalMs - cdStart - 160) / 3));
     cdSteps.forEach((txt, i) => {
       timers.push(setTimeout(() => {
         if (!active || !goBadge) return;

@@ -305,7 +305,7 @@ const Multi = (() => {
 
     const seed = utcSeed();
     const hostNowMs = Date.now();
-    const startUtcMs = hostNowMs + 3300;
+    const startUtcMs = hostNowMs + 5200;
     const payload = {
       type: 'start',
       seed,
@@ -364,7 +364,7 @@ const Multi = (() => {
 
     const cdOverlay = document.getElementById('countdownOverlay');
     cdOverlay.classList.add('hidden');
-    const delayToStart = Math.max(2200, Math.min(5500, matchStartUtcMs - (Date.now() + clockOffsetMs)));
+    const delayToStart = Math.max(2600, Math.min(6200, matchStartUtcMs - (Date.now() + clockOffsetMs)));
 
     MatchIntro.play({
       round: engine.roundNumber,

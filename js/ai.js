@@ -23,6 +23,7 @@ const BombermanAI = (() => {
   function buildDangerMap(engine) {
     const danger = Array.from({ length: engine.rows }, () => new Uint8Array(engine.cols));
     for (const f of engine.flames) if (danger[f.ty]) danger[f.ty][f.tx] = 2;
+    for (const tr of engine.fireTrails) if (tr.timer > 0.45 && danger[tr.ty]) danger[tr.ty][tr.tx] = 2;
     for (const fb of engine.fallingBlocks) if (danger[fb.y]) danger[fb.y][fb.x] = 2;
 
     for (const b of engine.bombs) {
@@ -163,7 +164,7 @@ const BombermanAI = (() => {
       p.aiWantBomb = false;
     }
 
-    if (p.hasRemote && danger[ty][tx] === 0) {
+    if (danger[ty][tx] === 0 && engine.hasRemoteBombsOut(p.id)) {
       const ready = engine.bombs.some((b) => b.ownerId === p.id && b.isRemote && b.fuse < 7.2);
       if (ready) out.btnB = true;
     }

@@ -143,7 +143,7 @@ export class LobbyDirectory extends DurableObject {
       }
       const seqLabel = this.defaultSeq;
       this.defaultSeq++;
-      const mapPool = ['random_pick', 'classic', 'ice', 'random', 'open', 'cross'];
+      const mapPool = ['random_pick', 'classic', 'ice', 'random', 'open', 'cross', 'blackout'];
       const presetPool = ['random', 'classic', 'chaos', 'express', 'tactical'];
       const pickMap = mapPool[Math.floor(Math.random() * mapPool.length)];
       const pickPreset = presetPool[Math.floor(Math.random() * presetPool.length)];
@@ -194,7 +194,7 @@ export class LobbyDirectory extends DurableObject {
       const status = body.status === 'playing' ? 'playing' : 'waiting';
       const now = Date.now();
 
-      const validMaps = ['random_pick', 'classic', 'random', 'open', 'cross', 'ice'];
+      const validMaps = ['random_pick', 'classic', 'random', 'open', 'cross', 'ice', 'blackout'];
       const validPresets = ['random', 'classic', 'chaos', 'express', 'tactical'];
 
       const room = {

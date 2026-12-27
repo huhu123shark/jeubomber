@@ -25,9 +25,9 @@
   Menus.updateBgArenaLabel();
   Renderer.resizeCanvas();
 
-  // Déclenche automatiquement la présentation animée (roulette de tirage) à chaque manche Solo
+  // Déclenche automatiquement la présentation animée (roulette de tirage) à chaque manche (Solo & Multi manches 2+)
   engine.eventListeners.push((ev) => {
-    if (ev.type === 'round_start' && !engine.networkMode && engine.phase === 'intro' && !document.body.classList.contains('in-menu')) {
+    if (ev.type === 'round_start' && engine.phase === 'intro' && !document.body.classList.contains('in-menu')) {
       MatchIntro.play({
         round: ev.round,
         map: ev.map,
@@ -42,7 +42,7 @@
         randomMap: ev.randomMap,
         randomPreset: ev.randomPreset,
         randomMutator: ev.randomMutator,
-        durationMs: 3600
+        durationMs: ev.durationMs || 5200
       });
     }
   });

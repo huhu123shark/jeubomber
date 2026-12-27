@@ -17,7 +17,11 @@ const Combat = (() => {
       if (pl.alive && PlayerPhysics.circleOverlapsTile(pl.x, pl.y, r, tx, ty)) passSet.add(pl.id);
     }
 
-    const isRemote = !!p.hasRemote;
+    const isRemote = (p.remoteCharges || 0) > 0;
+    const isNapalm = (p.napalmCharges || 0) > 0;
+    if (isRemote) p.remoteCharges--;
+    if (isNapalm) p.napalmCharges--;
+
     const baseFuse = eng.roundMutator === 'quick_fuse' ? 1.65 : 2.35;
     const fuseDur = isRemote ? 8.0 : baseFuse;
     const bomb = {
@@ -30,6 +34,7 @@ const Combat = (() => {
       maxFuse: fuseDur,
       range: eng.getEffectiveRange(p),
       isRemote,
+      isNapalm,
       isRevenge: false,
       passThroughPlayers: passSet
     };
@@ -184,13 +189,57 @@ const Combat = (() => {
         tx: c.tx, ty: c.ty,
         originX: bomb.tx + 0.5, originY: bomb.ty + 0.5,
         dirX: c.dirX, dirY: c.dirY, isCenter: c.isCenter,
-        color: isNuke ? 'nuke' : (bomb.isRevenge ? 'revenge' : 'orange'),
+        color: isNuke ? 'nuke' : (bomb.isNapalm ? 'napalm' : (bomb.isRevenge ? 'revenge' : 'orange')),
         ownerId: bomb.ownerId, isRevenge: !!bomb.isRevenge,
         timer: 0.28, maxTimer: 0.28
       });
+
+      // Bombe Napalm : laisse une traînée de feu mortelle durable (4.5 s) sur chaque case libre
+      if (bomb.isNapalm && eng.grid[c.ty][c.tx] === TILE_EMPTY) {
+        addFireTrail(eng, c.tx, c.ty, bomb.ownerId, 4.5);
+      }
     }
 
-    eng.spawnBurst(bomb.tx + 0.5, bomb.ty + 0.5, isNuke ? '#a3e635' : '#fb923c', isNuke ? 22 : 12);
+    eng.spawnBurst(bomb.tx + 0.5, bomb.ty + 0.5, isNuke ? '#a3e635' : (bomb.isNapalm ? '#ff4d2e' : '#fb923c'), isNuke ? 22 : 12);
+  }
+
+  function addFireTrail(eng, tx, ty, ownerId, duration = 4.5) {
+    const existing = eng.fireTrails.find((t) => t.tx === tx && t.ty === ty);
+    if (existing) {
+      existing.timer = Math.max(existing.timer, duration);
+      existing.maxTimer = Math.max(existing.maxTimer, duration);
+      existing.ownerId = ownerId;
+      return;
+    }
+    eng.fireTrails.push({ tx, ty, ownerId, timer: duration, maxTimer: duration });
+  }
+
+  function updateFireTrails(eng, dt) {
+    for (let i = eng.fireTrails.length - 1; i >= 0; i--) {
+      const tr = eng.fireTrails[i];
+      tr.timer -= dt;
+      if (tr.timer <= 0 || eng.grid[tr.ty][tr.tx] !== TILE_EMPTY) {
+        eng.fireTrails.splice(i, 1);
+        continue;
+      }
+      // Les 0.45 dernières secondes sont un fondu visuel inoffensif
+      if (tr.timer > 0.45) {
+        for (const p of eng.players) {
+          if (!p.alive || p.invulnTimer > 0) continue;
+          if (Math.abs(p.x - (tr.tx + 0.5)) < 0.48 && Math.abs(p.y - (tr.ty + 0.5)) < 0.48) {
+            if (p.shield) {
+              p.shield = false;
+              p.invulnTimer = 1.1;
+              sfx.playShield();
+              eng.spawnBurst(p.x, p.y, '#38bdf8', 14);
+              eng.addFloatingText(p.x, p.y - 0.55, '🛡️ BOUCLIER BRISÉ !', '#38bdf8');
+              continue;
+            }
+            killPlayer(eng, p, tr.ownerId, Math.hypot(p.x - (tr.tx + 0.5), p.y - (tr.ty + 0.5)), false);
+          }
+        }
+      }
+    }
   }
 
   function destroySoftBlock(eng, tx, ty) {
@@ -241,7 +290,8 @@ const Combat = (() => {
     for (let i = 0; i < Math.min(2, Math.max(0, victim.maxBombs - baseB)); i++) drops.push('bomb_up');
     for (let i = 0; i < Math.min(2, Math.max(0, victim.fire - baseR)); i++) drops.push('range_up');
     for (let i = 0; i < Math.min(1, Math.max(0, victim.speedLevel - baseS)); i++) drops.push('speed_up');
-    if (victim.hasRemote) drops.push('remote');
+    if ((victim.remoteCharges || 0) > 0) drops.push('remote');
+    if ((victim.napalmCharges || 0) > 0) drops.push('napalm');
     if (drops.length === 0) return;
 
     const vtx = Math.floor(victim.x);
@@ -270,9 +320,10 @@ const Combat = (() => {
   function killPlayer(eng, victim, killerId, deathDist = 0, viaRevenge = false) {
     if (!victim.alive) return;
     victim.alive = false;
-    victim.curse = null;
-    victim.curseTimer = 0;
+    victim.curses = [];
     victim.shield = false;
+    victim.remoteCharges = 0;
+    victim.napalmCharges = 0;
 
     for (const b of eng.bombs) {
       if (b.ownerId === victim.id && b.isRemote) {
@@ -383,16 +434,23 @@ const Combat = (() => {
       sfx.playShield();
       eng.addFloatingText(p.x, p.y - 0.55, '🛡️ Bouclier !', '#38bdf8');
     } else if (type === 'remote') {
-      p.hasRemote = true;
+      p.remoteCharges = Math.min(BM.MAX_REMOTE_CHARGES, (p.remoteCharges || 0) + BM.REMOTE_PICKUP_CHARGES);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, '⚡ Détonateur !', '#a3e635');
+      eng.addFloatingText(p.x, p.y - 0.55, `📡 Détonateur ×${p.remoteCharges}`, '#a3e635');
+    } else if (type === 'napalm') {
+      p.napalmCharges = Math.min(BM.MAX_NAPALM_CHARGES, (p.napalmCharges || 0) + BM.NAPALM_PICKUP_CHARGES);
+      sfx.playPickup(true);
+      eng.addFloatingText(p.x, p.y - 0.55, `🌋 Napalm ×${p.napalmCharges}`, '#ff4d2e');
     } else if (type === 'skull') {
-      const cKey = CURSE_KEYS[Math.floor(eng.rng() * CURSE_KEYS.length)];
-      p.curse = cKey;
-      p.curseTimer = 9.0;
+      // Privilégie une malédiction que le joueur n'a pas encore pour des cumuls fun !
+      const activeSet = new Set((p.curses || []).map((c) => c.type));
+      const fresh = CURSE_KEYS.filter((k) => !activeSet.has(k));
+      const pool = fresh.length > 0 ? fresh : CURSE_KEYS;
+      const cKey = pool[Math.floor(eng.rng() * pool.length)];
+      eng.addCurse(p, cKey, cKey === 'blind' ? 7.5 : 8.5);
       p.curseTransferCd = 0.6;
       sfx.playPickup(false);
-      eng.addFloatingText(p.x, p.y - 0.55, `💀 ${CURSE_DEFS[cKey].label}`, '#d8b4fe');
+      eng.addFloatingText(p.x, p.y - 0.55, `${CURSE_DEFS[cKey].icon} ${CURSE_DEFS[cKey].label}`, '#d8b4fe');
     }
     eng.emitEvent('powerup_pickup', { playerId: p.id, item: type });
   }
@@ -434,7 +492,7 @@ const Combat = (() => {
     }
     if (cands.length === 0) return;
     const pick = cands[Math.floor(eng.rng() * cands.length)];
-    const pool = ['shield', 'remote', 'speed_up', 'bomb_up', 'range_up'];
+    const pool = ['shield', 'remote', 'napalm', 'speed_up', 'bomb_up', 'range_up'];
     eng.airdrops.push({
       id: eng.nextItemId++, tx: pick.tx, ty: pick.ty,
       progress: 0, itemType: pool[Math.floor(eng.rng() * pool.length)]
@@ -472,6 +530,7 @@ const Combat = (() => {
     eng.shakeAmp = Math.max(eng.shakeAmp, 1.8);
     eng.items = eng.items.filter((it) => !(it.tx === tx && it.ty === ty));
     eng.bombs = eng.bombs.filter((b) => !(b.tx === tx && b.ty === ty));
+    eng.fireTrails = eng.fireTrails.filter((tr) => !(tr.tx === tx && tr.ty === ty));
     for (const p of eng.players) {
       if (p.alive && Math.floor(p.x) === tx && Math.floor(p.y) === ty) {
         killPlayer(eng, p, -1, Math.hypot(p.x - (tx + 0.5), p.y - (ty + 0.5)));
@@ -487,6 +546,7 @@ const Combat = (() => {
     updateBombs,
     detonateBomb,
     updateFlames,
+    updateFireTrails,
     killPlayer,
     checkItemPickup,
     updateAirdrops,

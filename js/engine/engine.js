@@ -57,6 +57,8 @@ class BombermanEngine {
     this.bombs = [];
     this.thrownBombs = [];
     this.flames = [];
+    this.fireTrails = [];
+    this.smokeZones = [];
     this.scorches = [];
     this.airdrops = [];
     this.particles = [];
@@ -72,6 +74,7 @@ class BombermanEngine {
     this.suddenDeathQueue = [];
     this.suddenDeathTimer = 0;
     this.airdropTimer = 20;
+    this.smokeSpawnTimer = 2.5;
     this.fallingBlocks = [];
     this.shakeTimer = 0;
     this.shakeAmp = 0;
@@ -86,6 +89,7 @@ class BombermanEngine {
     this.nextBombId = 1;
     this.nextItemId = 1;
     this.nextFeedId = 1;
+    this.nextZoneId = 1;
 
     this.bannerText = '';
     this.bannerSub = '';
@@ -163,8 +167,8 @@ class BombermanEngine {
     this.rng = createRNG(seed);
     this.tick = 0;
     this.phase = startInCountdown ? 'countdown' : 'intro';
-    // Durée suffisante pour l'animation de tirage/présentation (skippable en solo)
-    this.phaseTimer = startInCountdown ? 1.65 : 3.65;
+    // Durée confortable (~5.2 s) pour bien lire l'arène, le mode, le mutateur et les règles (skippable en solo)
+    this.phaseTimer = startInCountdown ? 1.65 : 5.25;
     this.introDuration = this.phaseTimer;
     this.skipIntroRequested = false;
 
@@ -181,7 +185,6 @@ class BombermanEngine {
 
     const wantMutator = this.config.enableMutators !== false && (this.config.preset === 'random' || this.config.enableMutators === true);
     this.roundMutator = wantMutator ? rollRandomMutator(this.rng, this.effectiveMap) : 'none';
-    const mutDef = MUTATOR_DEFS[this.roundMutator] || MUTATOR_DEFS.none;
 
     const roundTime = this.config.preset === 'random' ? presetDef.timeLimit : this.config.timeLimit;
     this.roundTimeLimit = Math.max(30, roundTime);
@@ -189,6 +192,7 @@ class BombermanEngine {
     this.hurryTriggered = false;
     this.suddenDeathTimer = 0;
     this.airdropTimer = this.roundMutator === 'loot_rain' ? 7 : (this.timeRemaining <= 45 ? 10 : 18);
+    this.smokeSpawnTimer = 2.0;
     this.winDelayTimer = 0;
     this.lastDeathTick = -1;
     this.lastDeathCandidates = [];
@@ -199,6 +203,8 @@ class BombermanEngine {
     this.bombs = [];
     this.thrownBombs = [];
     this.flames = [];
+    this.fireTrails = [];
+    this.smokeZones = [];
     this.scorches = [];
     this.airdrops = [];
     this.items = [];
@@ -210,6 +216,7 @@ class BombermanEngine {
     this.flashAlpha = 0;
     this.nextBombId = 1;
     this.nextItemId = 1;
+    this.nextZoneId = 1;
 
     const size = MapGen.getMapSize(count);
     this.cols = size.cols;
@@ -253,8 +260,8 @@ class BombermanEngine {
         alive: !disconnected, revenge: false, revengeUsed: false, revengeCooldown: 0, revengeMaxCd: 2.6,
         invulnTimer: 0, stunTimer: 0, animTime: 0, moving: false,
         maxBombs: startBombs, fire: startRange, speedLevel: startSpeed,
-        shield: startShield, hasRemote: false,
-        curse: null, curseTimer: 0, curseTransferCd: 0,
+        shield: startShield, remoteCharges: 0, napalmCharges: 0,
+        curses: [], curseTransferCd: 0, autoBombCd: 0,
         iceVx: 0, iceVy: 0, iceSlide: 0,
         emote: '', emoteTimer: 0,
         prevA: false, prevB: false,
@@ -317,16 +324,54 @@ class BombermanEngine {
     return out;
   }
 
+  hasCurse(p, type) {
+    return !!(p && Array.isArray(p.curses) && p.curses.some((c) => c.type === type && c.timer > 0));
+  }
+
+  addCurse(p, type, duration = 8.0) {
+    if (!p || !CURSE_DEFS[type]) return;
+    if (!Array.isArray(p.curses)) p.curses = [];
+    const existing = p.curses.find((c) => c.type === type);
+    if (existing) {
+      existing.timer = Math.max(existing.timer, duration);
+    } else {
+      p.curses.push({ type, timer: duration });
+      if (type === 'auto') p.autoBombCd = 0.85;
+    }
+  }
+
   getPlayerSpeed(p) {
     if (!p) return 3.4;
-    if (p.curse === 'turbo') return 6.2;
-    if (p.curse === 'slow') return 1.85;
     const lvl = Math.max(1, Math.min(BM.MAX_SPEED, p.speedLevel || 1));
-    return 3.4 + (lvl - 1) * 0.45;
+    let spd = 3.4 + (lvl - 1) * 0.45;
+    // Malédictions cumulables : Hyper Turbo est BEAUCOUP plus rapide (~9.0+), Lenteur coupe fort (~1.45)
+    if (this.hasCurse(p, 'turbo')) spd = Math.min(10.2, Math.max(8.8, spd * 2.25));
+    if (this.hasCurse(p, 'slow')) spd = Math.max(1.35, spd * 0.42);
+    return spd;
   }
 
   getEffectiveRange(p) {
-    return p.curse === 'micro' ? 1 : p.fire;
+    return this.hasCurse(p, 'micro') ? 1 : p.fire;
+  }
+
+  // Zones de smoke temporaires (mutateur smoke_zones)
+  updateSmokeZones(dt) {
+    for (let i = this.smokeZones.length - 1; i >= 0; i--) {
+      this.smokeZones[i].life -= dt;
+      if (this.smokeZones[i].life <= 0) this.smokeZones.splice(i, 1);
+    }
+    if (this.roundMutator !== 'smoke_zones' || this.hurryTriggered) return;
+    this.smokeSpawnTimer -= dt;
+    if (this.smokeSpawnTimer <= 0 && this.smokeZones.length < 4) {
+      const margin = 2.2;
+      const sx = margin + this.rng() * Math.max(1, this.cols - margin * 2);
+      const sy = margin + this.rng() * Math.max(1, this.rows - margin * 2);
+      // Taille variable : petit nuage tactique (1.9) à gros banc de brouillard (3.6)
+      const radius = +(1.9 + this.rng() * 1.7).toFixed(2);
+      const maxLife = +(7.5 + this.rng() * 4.5).toFixed(1);
+      this.smokeZones.push({ id: this.nextZoneId++, x: +sx.toFixed(2), y: +sy.toFixed(2), radius, life: maxLife, maxLife });
+      this.smokeSpawnTimer = 4.2 + this.rng() * 3.5;
+    }
   }
 
   // Scaling progressif des bombes fantômes : doux en early game, plus menaçant en mid/late game
@@ -414,6 +459,8 @@ class BombermanEngine {
     if (this.phase === 'round_over') {
       this.phaseTimer -= FIXED_DT;
       Combat.updateFlames(this, FIXED_DT);
+      Combat.updateFireTrails(this, FIXED_DT);
+      this.updateSmokeZones(FIXED_DT);
       this.updateParticles(FIXED_DT);
       this.updateConfetti(FIXED_DT);
       this.updateFloatingTexts(FIXED_DT);
@@ -470,6 +517,8 @@ class BombermanEngine {
     Combat.updateThrownBombs(this, FIXED_DT);
     Combat.updateBombs(this, FIXED_DT);
     Combat.updateFlames(this, FIXED_DT);
+    Combat.updateFireTrails(this, FIXED_DT);
+    this.updateSmokeZones(FIXED_DT);
     this.updateScorches(FIXED_DT);
     this.updateItems(FIXED_DT);
     this.updateParticles(FIXED_DT);
@@ -533,6 +582,14 @@ class BombermanEngine {
     for (let i = this.flames.length - 1; i >= 0; i--) {
       this.flames[i].timer -= dt;
       if (this.flames[i].timer <= 0) this.flames.splice(i, 1);
+    }
+    for (let i = this.fireTrails.length - 1; i >= 0; i--) {
+      this.fireTrails[i].timer -= dt;
+      if (this.fireTrails[i].timer <= 0) this.fireTrails.splice(i, 1);
+    }
+    for (let i = this.smokeZones.length - 1; i >= 0; i--) {
+      this.smokeZones[i].life -= dt;
+      if (this.smokeZones[i].life <= 0) this.smokeZones.splice(i, 1);
     }
     for (let i = this.fallingBlocks.length - 1; i >= 0; i--) {
       this.fallingBlocks[i].progress = Math.min(1, this.fallingBlocks[i].progress + dt / 0.22);
@@ -680,8 +737,10 @@ class BombermanEngine {
     }
     return {
       type: 'st', t: this.tick, ph: this.phase, pt: +this.phaseTimer.toFixed(2),
-      rn: this.roundNumber, tr: +this.timeRemaining.toFixed(2), hu: this.hurryTriggered ? 1 : 0,
+      rn: this.roundNumber, tr: +this.timeRemaining.toFixed(2), tl: this.roundTimeLimit || this.config.timeLimit || 105,
+      hu: this.hurryTriggered ? 1 : 0,
       em: this.effectiveMap, mu: this.roundMutator, ep: this.effectivePreset,
+      sb: this.roundStartBombs, sr: this.roundStartRange, ss: this.roundStartSpeed,
       sc: this.scores, rw: this.roundWinnerId,
       bt: this.bannerTimer > 0 ? this.bannerText : '', bs: this.bannerTimer > 0 ? this.bannerSub : '',
       bm: +this.bannerTimer.toFixed(2), sh: this.shakeTimer > 0 ? +this.shakeAmp.toFixed(1) : 0,
@@ -691,16 +750,19 @@ class BombermanEngine {
         p.id, p.slot, +p.x.toFixed(2), +p.y.toFixed(2), p.dir,
         p.alive ? 1 : 0, +p.invulnTimer.toFixed(2), +p.stunTimer.toFixed(2),
         p.moving ? 1 : 0, p.maxBombs, p.fire, p.disconnected ? 1 : 0,
-        p.speedLevel || 1, p.shield ? 1 : 0, p.hasRemote ? 1 : 0,
-        p.curse || '', +p.curseTimer.toFixed(1), p.revenge ? 1 : 0, +(p.revengeCooldown || 0).toFixed(2)
+        p.speedLevel || 1, p.shield ? 1 : 0, p.remoteCharges || 0,
+        (p.curses || []).map((c) => `${c.type}:${c.timer.toFixed(1)}`).join(','),
+        p.napalmCharges || 0, p.revenge ? 1 : 0, +(p.revengeCooldown || 0).toFixed(2)
       ]),
       bo: this.bombs.map((b) => [
         b.id, b.ownerId, b.tx, b.ty, +b.x.toFixed(2), +b.y.toFixed(2),
-        +b.fuse.toFixed(2), b.range, b.isRemote ? 1 : 0, b.isRevenge ? 1 : 0
+        +b.fuse.toFixed(2), b.range, b.isRemote ? 1 : 0, b.isRevenge ? 1 : 0, b.isNapalm ? 1 : 0
       ]),
       tb: this.thrownBombs.map((tb) => [tb.id, tb.ownerId, +tb.sx.toFixed(2), +tb.sy.toFixed(2), tb.tx, tb.ty, +tb.progress.toFixed(2), tb.range || 1]),
       ad: this.airdrops.map((ad) => [ad.id, ad.tx, ad.ty, +ad.progress.toFixed(2), ad.itemType]),
       fl: this.flames.map((f) => [f.tx, f.ty, f.dirX, f.dirY, f.isCenter ? 1 : 0, f.color, +f.timer.toFixed(2), +f.maxTimer.toFixed(2)]),
+      ft: this.fireTrails.map((tr) => [tr.tx, tr.ty, +tr.timer.toFixed(2), +tr.maxTimer.toFixed(2)]),
+      sz: this.smokeZones.map((z) => [z.id, +z.x.toFixed(2), +z.y.toFixed(2), +z.radius.toFixed(2), +z.life.toFixed(2), +z.maxLife.toFixed(2)]),
       fb: this.fallingBlocks.map((fb) => [fb.x, fb.y, +fb.progress.toFixed(2)]),
       ev: events
     };
@@ -708,17 +770,43 @@ class BombermanEngine {
 
   applyCompactSnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
+    const prevRound = this.roundNumber;
+    const prevPhase = this.phase;
     this.tick = snap.t | 0;
     this.phase = typeof snap.ph === 'string' ? snap.ph : this.phase;
     this.phaseTimer = Number(snap.pt) || 0;
     this.roundNumber = snap.rn | 0 || 1;
     this.timeRemaining = Number(snap.tr) || 0;
+    if (snap.tl) this.roundTimeLimit = Number(snap.tl);
     this.hurryTriggered = !!snap.hu;
     if (typeof snap.em === 'string') this.effectiveMap = snap.em;
     if (typeof snap.mu === 'string') this.roundMutator = snap.mu;
     if (typeof snap.ep === 'string') this.effectivePreset = snap.ep;
+    if (snap.sb) this.roundStartBombs = snap.sb;
+    if (snap.sr) this.roundStartRange = snap.sr;
+    if (snap.ss) this.roundStartSpeed = snap.ss;
     this.roundWinnerId = snap.rw !== undefined ? snap.rw : null;
     if (Array.isArray(snap.sc)) this.scores = snap.sc.slice();
+
+    // Si une nouvelle manche commence en mode intro côté invité, déclencher l'écran de présentation roulette !
+    if (this.phase === 'intro' && (this.roundNumber !== prevRound || prevPhase !== 'intro')) {
+      this.emitEvent('round_start', {
+        round: this.roundNumber,
+        map: this.effectiveMap,
+        preset: this.effectivePreset,
+        mutator: this.roundMutator,
+        cols: snap.co || this.cols,
+        rows: snap.ro || this.rows,
+        startBombs: this.roundStartBombs,
+        startRange: this.roundStartRange,
+        startSpeed: this.roundStartSpeed,
+        timeLimit: this.roundTimeLimit,
+        randomMap: this.config.mapType === 'random_pick',
+        randomPreset: this.config.preset === 'random',
+        randomMutator: this.config.enableMutators !== false,
+        durationMs: Math.max(2400, Math.round(this.phaseTimer * 1000))
+      });
+    }
 
     if (snap.bm > 0) {
       this.bannerText = snap.bt || ''; this.bannerSub = snap.bs || ''; this.bannerTimer = Number(snap.bm) || 0;
@@ -739,7 +827,8 @@ class BombermanEngine {
     if (Array.isArray(snap.bo)) {
       this.bombs = snap.bo.map((arr) => ({
         id: arr[0], ownerId: arr[1], tx: arr[2], ty: arr[3], x: arr[4], y: arr[5],
-        fuse: arr[6], maxFuse: arr[8] ? 8.0 : 2.4, range: arr[7], isRemote: !!arr[8], isRevenge: !!arr[9],
+        fuse: arr[6], maxFuse: arr[8] ? 8.0 : 2.35, range: arr[7],
+        isRemote: !!arr[8], isRevenge: !!arr[9], isNapalm: !!arr[10],
         passThroughPlayers: new Set()
       }));
     }
@@ -758,8 +847,13 @@ class BombermanEngine {
         if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1.8) { p.x = p.targetX; p.y = p.targetY; }
         p.dir = arr[4]; p.alive = !!arr[5]; p.invulnTimer = arr[6]; p.stunTimer = arr[7];
         p.moving = !!arr[8]; p.maxBombs = arr[9]; p.fire = arr[10]; p.disconnected = !!arr[11];
-        p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.hasRemote = !!arr[14];
-        p.curse = arr[15] || null; p.curseTimer = arr[16] || 0; p.revenge = !!arr[17];
+        p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.remoteCharges = arr[14] || 0;
+        const rawCurses = typeof arr[15] === 'string' && arr[15] ? arr[15].split(',') : [];
+        p.curses = rawCurses.map((tok) => {
+          const [tp, tm] = tok.split(':');
+          return { type: tp, timer: parseFloat(tm) || 0 };
+        }).filter((c) => CURSE_DEFS[c.type] && c.timer > 0);
+        p.napalmCharges = arr[16] || 0; p.revenge = !!arr[17];
         p.revengeCooldown = arr[18] || 0; p.revengeMaxCd = this.getGhostStats().cooldown;
       }
     }
@@ -768,6 +862,12 @@ class BombermanEngine {
         this.addScorch(arr[0], arr[1]);
         return { tx: arr[0], ty: arr[1], dirX: arr[2], dirY: arr[3], isCenter: !!arr[4], color: arr[5], timer: arr[6], maxTimer: arr[7] };
       });
+    }
+    if (Array.isArray(snap.ft)) {
+      this.fireTrails = snap.ft.map((arr) => ({ tx: arr[0], ty: arr[1], timer: arr[2], maxTimer: arr[3] }));
+    }
+    if (Array.isArray(snap.sz)) {
+      this.smokeZones = snap.sz.map((arr) => ({ id: arr[0], x: arr[1], y: arr[2], radius: arr[3], life: arr[4], maxLife: arr[5] }));
     }
     if (Array.isArray(snap.fb)) {
       this.fallingBlocks = snap.fb.map((arr) => ({ x: arr[0], y: arr[1], progress: arr[2] }));

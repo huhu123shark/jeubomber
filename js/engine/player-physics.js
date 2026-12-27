@@ -81,11 +81,16 @@ const PlayerPhysics = (() => {
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     if (p.curseTransferCd > 0) p.curseTransferCd = Math.max(0, p.curseTransferCd - dt);
 
-    if (p.curseTimer > 0) {
-      p.curseTimer = Math.max(0, p.curseTimer - dt);
-      if (p.curseTimer <= 0) {
-        p.curse = null;
-        if (p.id === eng.localPlayerId) eng.addFloatingText(p.x, p.y - 0.5, 'Malédiction finie', '#c4b5fd');
+    // Décompte indépendant de toutes les malédictions cumulées
+    if (Array.isArray(p.curses) && p.curses.length > 0) {
+      for (let i = p.curses.length - 1; i >= 0; i--) {
+        p.curses[i].timer -= dt;
+        if (p.curses[i].timer <= 0) {
+          const ended = p.curses.splice(i, 1)[0];
+          if (p.id === eng.localPlayerId && CURSE_DEFS[ended.type]) {
+            eng.addFloatingText(p.x, p.y - 0.5, `${CURSE_DEFS[ended.type].label} fini`, '#c4b5fd');
+          }
+        }
       }
     }
 
@@ -98,7 +103,6 @@ const PlayerPhysics = (() => {
     }
 
     // Ne retire passThrough QUE lorsque le cercle du joueur a COMPLÈTEMENT quitté la case de la bombe !
-    // Empêche 100% des blocages en diagonale après avoir posé une bombe.
     for (const b of eng.bombs) {
       if (b.passThroughPlayers && b.passThroughPlayers.has(p.id)) {
         if (!circleOverlapsTile(p.x, p.y, PLAYER_RADIUS + 0.03, b.tx, b.ty)) {
@@ -107,7 +111,7 @@ const PlayerPhysics = (() => {
       }
     }
 
-    const invSign = p.curse === 'invert' ? -1 : 1;
+    const invSign = eng.hasCurse(p, 'invert') ? -1 : 1;
     const rawDx = (inp.dx || 0) * invSign;
     const rawDy = (inp.dy || 0) * invSign;
     const rawLen = Math.hypot(rawDx, rawDy);
@@ -157,10 +161,22 @@ const PlayerPhysics = (() => {
     const pty = Math.floor(p.y);
     Combat.checkItemPickup(eng, p, ptx, pty);
 
-    if ((inp.btnA && !p.prevA) || p.curse === 'auto') {
+    // Malédiction Auto-bombe nerfée : pose périodique toutes les 1.65s (au lieu du spam 60Hz)
+    let triggerAutoBomb = false;
+    if (eng.hasCurse(p, 'auto')) {
+      p.autoBombCd = (p.autoBombCd || 0) - dt;
+      if (p.autoBombCd <= 0) {
+        p.autoBombCd = 1.65;
+        triggerAutoBomb = true;
+      }
+    } else {
+      p.autoBombCd = 0;
+    }
+
+    if ((inp.btnA && !p.prevA) || triggerAutoBomb) {
       Combat.tryPlaceBomb(eng, p, ptx, pty);
     }
-    if (inp.btnB && !p.prevB && p.hasRemote) {
+    if (inp.btnB && !p.prevB && eng.hasRemoteBombsOut(p.id)) {
       Combat.detonateOldestRemote(eng, p);
     }
 
@@ -223,21 +239,22 @@ const PlayerPhysics = (() => {
   function updateCurseTransfers(eng) {
     for (let i = 0; i < eng.players.length; i++) {
       const a = eng.players[i];
-      if (!a.alive || !a.curse || a.curseTransferCd > 0) continue;
+      if (!a.alive || !a.curses || a.curses.length === 0 || a.curseTransferCd > 0) continue;
       for (let j = 0; j < eng.players.length; j++) {
         if (i === j) continue;
         const b = eng.players[j];
-        if (!b.alive || b.curse || b.curseTransferCd > 0) continue;
+        if (!b.alive || b.curseTransferCd > 0) continue;
         if (Math.hypot(a.x - b.x, a.y - b.y) < 0.72) {
-          b.curse = a.curse;
-          b.curseTimer = Math.max(4.5, a.curseTimer);
+          // Transfère la dernière malédiction active vers b (qui peut la cumuler avec les siennes !)
+          const curse = a.curses.pop();
+          eng.addCurse(b, curse.type, Math.max(4.5, curse.timer));
           b.curseTransferCd = 1.0;
-          a.curse = null;
-          a.curseTimer = 0;
           a.curseTransferCd = 1.0;
           eng.ensureStat(a.id).cursesPassed++;
           sfx.playPickup(false);
-          eng.addFloatingText(b.x, b.y - 0.55, 'Malédiction passée !', '#d8b4fe');
+          if (b.id === eng.localPlayerId || a.id === eng.localPlayerId) {
+            eng.addFloatingText(b.x, b.y - 0.55, `${CURSE_DEFS[curse.type].icon} Refilé !`, '#d8b4fe');
+          }
           break;
         }
       }

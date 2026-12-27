@@ -39,6 +39,12 @@ const Renderer = (() => {
       floorA: '#2a2e39', floorB: '#242832',
       hardTop: '#a8a29e', hardMid: '#78716c', hardSide: '#292524',
       softTop: '#eab375', softMid: '#c28347', softSide: '#784a20'
+    },
+    blackout: {
+      bg: '#04060b',
+      floorA: '#131722', floorB: '#0f131c',
+      hardTop: '#334155', hardMid: '#1e293b', hardSide: '#090d16',
+      softTop: '#64748b', softMid: '#475569', softSide: '#1e293b'
     }
   };
 
@@ -150,6 +156,69 @@ const Renderer = (() => {
     const x1 = Math.min(engine.cols - 1, Math.ceil(camX + viewCols) + 1);
     const y1 = Math.min(engine.rows - 1, Math.ceil(camY + viewRows) + 1);
 
+    const lp = engine.players.find((p) => p.id === engine.localPlayerId);
+    const isPlayingVis = engine.phase === 'playing' || engine.phase === 'round_over';
+    const isBlinded = isPlayingVis && lp && lp.alive && engine.hasCurse(lp, 'blind');
+    const isBlackoutMap = isPlayingVis && mapKey === 'blackout';
+
+    // === MODE CÉCITÉ (Malédiction Blindness) : noir complet, SEUL ton personnage est visible ! ===
+    if (isBlinded) {
+      ctx.fillStyle = '#030408';
+      ctx.fillRect(x0 * T, y0 * T, (x1 - x0 + 2) * T, (y1 - y0 + 2) * T);
+      drawPlayer(lp, T, tSec);
+      ctx.restore();
+      return;
+    }
+
+    // === CARTE NOIR TOTAL (Blackout) : pas de carte ni d'ennemis, SEULS ton perso + les explosions ! ===
+    if (isBlackoutMap) {
+      ctx.fillStyle = '#04060b';
+      ctx.fillRect(x0 * T, y0 * T, (x1 - x0 + 2) * T, (y1 - y0 + 2) * T);
+
+      // Cadre très discret aux limites intérieures de l'arène
+      ctx.strokeStyle = 'rgba(255, 107, 43, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(T, T, (engine.cols - 2) * T, (engine.rows - 2) * T);
+
+      // Explosions & traînées de feu visibles dans le noir !
+      RenderEffects.drawFireTrails(ctx, T, tSec);
+      drawFlamesMerged(T);
+
+      // Uniquement ton personnage (vivant ou fantôme)
+      if (lp) {
+        if (lp.alive) drawPlayer(lp, T, tSec);
+        else if (lp.revenge) drawGhost(lp, T, tSec);
+      }
+
+      if (showSpawnRing && lp && lp.alive) drawSpawnIndicator(lp, T, tSec);
+      RenderEffects.drawParticlesAndText(ctx, T);
+      ctx.restore();
+      if (engine.flashAlpha > 0.01) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.14, engine.flashAlpha).toFixed(2)})`;
+        ctx.fillRect(0, 0, viewCols * T, viewRows * T);
+      }
+      return;
+    }
+
+    // Zones de Smoke : détermine dans quelles zones le joueur local se trouve actuellement
+    const insideSmokeIds = new Set();
+    if (engine.smokeZones && engine.smokeZones.length > 0 && lp && (lp.alive || lp.revenge)) {
+      for (const z of engine.smokeZones) {
+        if (Math.hypot(lp.x - z.x, lp.y - z.y) <= z.radius) insideSmokeIds.add(z.id);
+      }
+    }
+    const isObscuredBySmoke = (px, py) => {
+      if (!engine.smokeZones || engine.smokeZones.length === 0) return false;
+      for (const z of engine.smokeZones) {
+        if (insideSmokeIds.has(z.id)) continue;
+        // Ne masque qu'une fois le nuage bien formé
+        const age = z.maxLife - z.life;
+        if (age < 0.25 || z.life < 0.35) continue;
+        if (Math.hypot(px - z.x, py - z.y) <= z.radius * 0.96) return true;
+      }
+      return false;
+    };
+
     // 1. Sol propre & calme + ombres portées légères
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
@@ -180,61 +249,45 @@ const Renderer = (() => {
       }
     }
 
-    // 2. Marques de brûlure discrètes
+    // 2. Marques de brûlure & traînées de feu Napalm
     RenderEffects.drawScorches(ctx, T);
+    RenderEffects.drawFireTrails(ctx, T, tSec);
 
-    // 3. Zones de danger dédupliquées (lisible, zéro strobe)
-    RenderEffects.drawBombRangeHints(ctx, T, tSec);
+    // 3. Zones de danger dédupliquées (masquées si dans la smoke)
+    RenderEffects.drawBombRangeHints(ctx, T, tSec, isObscuredBySmoke);
 
-    // 4. Flammes dédupliquées (propres et lissées)
+    // 4. Flammes dédupliquées
     drawFlamesMerged(T);
 
-    // 5. Objets au sol (badges ronds propres)
+    // 5. Objets au sol
     for (const it of engine.items) drawItem(it, T, tSec);
 
-    // 6. Bombes avec anneau de mèche circulaire
-    for (const b of engine.bombs) drawBomb(b, T, tSec);
+    // 6. Bombes (masquées si dans une smoke où le joueur n'est PAS)
+    for (const b of engine.bombs) {
+      if (isObscuredBySmoke(b.x, b.y)) continue;
+      drawBomb(b, T, tSec);
+    }
 
-    // 7. Joueurs vivants triés par profondeur Y
+    // 7. Joueurs vivants (masqués si dans une smoke où le joueur local n'est PAS)
     const aliveSorted = engine.players.filter((p) => p.alive).sort((a, b) => a.y - b.y);
-    for (const p of aliveSorted) drawPlayer(p, T, tSec);
+    for (const p of aliveSorted) {
+      if (p.id !== engine.localPlayerId && isObscuredBySmoke(p.x, p.y)) continue;
+      drawPlayer(p, T, tSec);
+    }
 
-    // 8. Largages & Bombes Fantômes télégraphées
+    // 8. Zones de Smoke rendues AU-DESSUS des bombes/joueurs
+    RenderEffects.drawSmokeZones(ctx, T, tSec, insideSmokeIds);
+
+    // 9. Largages & Bombes Fantômes
     for (const ad of engine.airdrops) RenderEffects.drawAirdrop(ctx, ad, T, tSec);
     for (const tb of engine.thrownBombs) RenderEffects.drawThrownBomb(ctx, tb, T);
 
-    // 9. Fantômes Vengeurs (au-dessus des blocs, discrets pour ne pas gêner)
+    // 10. Fantômes Vengeurs
     const ghosts = engine.players.filter((p) => !p.alive && p.revenge);
     for (const g of ghosts) drawGhost(g, T, tSec);
 
-    // 10. Anneau + badge "TOI" ultra net au début de la partie
-    if (showSpawnRing) {
-      const lp = engine.players.find((p) => p.id === engine.localPlayerId && p.alive);
-      if (lp) {
-        const pulse = 0.65 + 0.16 * Math.sin(tSec * 12);
-        ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(lp.x * T, lp.y * T, T * pulse, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(255, 107, 43, 0.65)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(lp.x * T, lp.y * T, T * (pulse + 0.25), 0, Math.PI * 2);
-        ctx.stroke();
-
-        const labelY = (lp.y - 0.95) * T;
-        ctx.font = `900 ${Math.max(10, Math.floor(T * 0.36))}px system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = 'rgba(12, 14, 20, 0.9)';
-        ctx.strokeText('TOI', lp.x * T, labelY);
-        ctx.fillStyle = '#ffb800';
-        ctx.fillText('TOI', lp.x * T, labelY);
-      }
-    }
+    // 11. Anneau + badge "TOI" au début de la partie
+    if (showSpawnRing && lp && lp.alive) drawSpawnIndicator(lp, T, tSec);
 
     // 11. Blocs de mort subite
     for (const fb of engine.fallingBlocks) {
@@ -257,6 +310,31 @@ const Renderer = (() => {
       ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.14, engine.flashAlpha).toFixed(2)})`;
       ctx.fillRect(0, 0, viewCols * T, viewRows * T);
     }
+  }
+
+  function drawSpawnIndicator(lp, T, tSec) {
+    const pulse = 0.65 + 0.16 * Math.sin(tSec * 12);
+    ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(lp.x * T, lp.y * T, T * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 107, 43, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(lp.x * T, lp.y * T, T * (pulse + 0.25), 0, Math.PI * 2);
+    ctx.stroke();
+
+    const labelY = (lp.y - 0.95) * T;
+    ctx.font = `900 ${Math.max(10, Math.floor(T * 0.36))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(12, 14, 20, 0.9)';
+    ctx.strokeText('TOI', lp.x * T, labelY);
+    ctx.fillStyle = '#ffb800';
+    ctx.fillText('TOI', lp.x * T, labelY);
   }
 
   function drawHardBlock(px, py, T, theme) {
@@ -313,7 +391,7 @@ const Renderer = (() => {
   // Fusionne les flammes superposées pour un rendu limpide
   function drawFlamesMerged(T) {
     if (engine.flames.length === 0) return;
-    const prio = { orange: 1, revenge: 2, nuke: 3 };
+    const prio = { orange: 1, napalm: 2, revenge: 3, nuke: 4 };
     const merged = new Map();
     for (const f of engine.flames) {
       const key = `${f.tx},${f.ty}`;
@@ -336,6 +414,7 @@ const Renderer = (() => {
       let mid = '#fbbf24';
       let core = '#fef9c3';
       if (f.color === 'nuke') { outer = '#65a30d'; mid = '#bef264'; core = '#f7fee7'; }
+      else if (f.color === 'napalm') { outer = '#dc2626'; mid = '#ff5722'; core = '#fde047'; }
       else if (f.color === 'revenge') { outer = '#0284c7'; mid = '#38bdf8'; core = '#e0f2fe'; }
 
       ctx.globalAlpha = alpha;
@@ -420,6 +499,7 @@ const Renderer = (() => {
     ctx.stroke();
 
     if (b.isRemote) ctx.strokeStyle = '#a3e635';
+    else if (b.isNapalm) ctx.strokeStyle = '#ff4d2e';
     else if (b.isRevenge) ctx.strokeStyle = '#38bdf8';
     else if (isNuke) ctx.strokeStyle = '#facc15';
     else ctx.strokeStyle = soon ? '#f43f5e' : '#f59e0b';
@@ -430,11 +510,11 @@ const Renderer = (() => {
     ctx.stroke();
 
     // Corps sphérique lisse
-    ctx.fillStyle = b.isRevenge ? '#0c4a6e' : (isNuke ? '#eab308' : '#0f172a');
+    ctx.fillStyle = b.isRevenge ? '#0c4a6e' : (b.isNapalm ? '#7f1d1d' : (isNuke ? '#eab308' : '#0f172a'));
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = b.isRevenge ? '#7dd3fc' : (b.isRemote ? '#bef264' : '#334155');
+    ctx.strokeStyle = b.isRevenge ? '#7dd3fc' : (b.isNapalm ? '#ff7a45' : (b.isRemote ? '#bef264' : '#334155'));
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
@@ -473,10 +553,10 @@ const Renderer = (() => {
       ctx.stroke();
     }
 
-    // Aura malédiction discrète
-    if (p.curse) {
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.8)';
-      ctx.lineWidth = 2;
+    // Aura malédiction discrète (dès qu'au moins une malédiction est active)
+    if (p.curses && p.curses.length > 0) {
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+      ctx.lineWidth = p.curses.length > 1 ? 2.8 : 2;
       ctx.beginPath();
       ctx.arc(cx, cy - T * 0.02, T * (0.42 + 0.05 * Math.sin(tSec * 12)), 0, Math.PI * 2);
       ctx.stroke();

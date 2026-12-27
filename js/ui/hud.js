@@ -133,10 +133,17 @@ const HUD = (() => {
 
       if (elEquipStatus) {
         const items = [];
+        const remCh = lp.remoteCharges || 0;
+        const napCh = lp.napalmCharges || 0;
         items.push(`<div class="equip-item ${lp.shield ? 'active' : ''}"><span>🛡️ Bouclier</span><strong>${lp.shield ? 'Actif' : 'Non'}</strong></div>`);
-        items.push(`<div class="equip-item ${lp.hasRemote ? 'active' : ''}"><span>⚡ Détonateur</span><strong>${lp.hasRemote ? 'Actif (E/K)' : 'Non'}</strong></div>`);
-        if (lp.curse && CURSE_DEFS[lp.curse]) {
-          items.push(`<div class="equip-item cursed"><span>💀 Malédiction</span><strong>${CURSE_DEFS[lp.curse].icon} ${Math.ceil(lp.curseTimer)}s</strong></div>`);
+        items.push(`<div class="equip-item ${remCh > 0 ? 'active' : ''}"><span>📡 Détonateur</span><strong>${remCh > 0 ? `×${remCh} (E/K)` : 'Non'}</strong></div>`);
+        items.push(`<div class="equip-item ${napCh > 0 ? 'active' : ''}"><span>🌋 Napalm</span><strong>${napCh > 0 ? `×${napCh}` : 'Non'}</strong></div>`);
+        if (Array.isArray(lp.curses)) {
+          for (const c of lp.curses) {
+            const def = CURSE_DEFS[c.type];
+            if (!def) continue;
+            items.push(`<div class="equip-item cursed"><span>${def.icon} ${escapeHtml(def.label)}</span><strong>${Math.ceil(c.timer)}s</strong></div>`);
+          }
         }
         elEquipStatus.innerHTML = items.join('');
       }
@@ -144,12 +151,16 @@ const HUD = (() => {
       let mobHtml = `
         <span class="mhud-pill">💣 ${lp.maxBombs}</span>
         <span class="mhud-pill">🔥 ${engine.getEffectiveRange(lp)}</span>
-        <span class="mhud-pill">👟 ${lp.speedLevel || 1}</span>
+        <span class="mhud-pill">⚡ ${lp.speedLevel || 1}</span>
       `;
       if (lp.shield) mobHtml += `<span class="mhud-pill active">🛡️</span>`;
-      if (lp.hasRemote) mobHtml += `<span class="mhud-pill active">⚡</span>`;
-      if (lp.curse && CURSE_DEFS[lp.curse]) {
-        mobHtml += `<span class="mhud-pill curse">💀 ${CURSE_DEFS[lp.curse].icon} ${Math.ceil(lp.curseTimer)}s</span>`;
+      if ((lp.remoteCharges || 0) > 0) mobHtml += `<span class="mhud-pill active">📡×${lp.remoteCharges}</span>`;
+      if ((lp.napalmCharges || 0) > 0) mobHtml += `<span class="mhud-pill active">🌋×${lp.napalmCharges}</span>`;
+      if (Array.isArray(lp.curses)) {
+        for (const c of lp.curses) {
+          const def = CURSE_DEFS[c.type];
+          if (def) mobHtml += `<span class="mhud-pill curse">${def.icon} ${Math.ceil(c.timer)}s</span>`;
+        }
       }
       elMobStats.innerHTML = mobHtml;
 
@@ -203,11 +214,11 @@ const HUD = (() => {
           : 'BOMBE';
       }
 
-      // Bouton tactile Détonateur intelligent
+      // Bouton tactile Détonateur intelligent (visible tant qu'il reste des charges OU des bombes télécommandées posées)
       if (btnDetonate) {
-        const hasRemote = !!lp.hasRemote && lp.alive;
-        const armed = hasRemote && engine.hasRemoteBombsOut(lp.id);
-        btnDetonate.classList.toggle('hidden', !hasRemote);
+        const armed = lp.alive && engine.hasRemoteBombsOut(lp.id);
+        const showDet = lp.alive && ((lp.remoteCharges || 0) > 0 || armed);
+        btnDetonate.classList.toggle('hidden', !showDet);
         btnDetonate.classList.toggle('ready', armed);
       }
     }

@@ -27,22 +27,23 @@ const RenderEffects = (() => {
     }
   }
 
-  // Déduplique les cases menacées entre toutes les bombes pour éviter la bouillie rouge
-  function drawBombRangeHints(ctx, T, tSec) {
-    const dangerMap = new Map(); // "x,y" -> { x, y, urgency, isRevenge }
+  // Déduplique les cases menacées entre toutes les bombes (masquées si dans une zone de smoke hors-joueur)
+  function drawBombRangeHints(ctx, T, tSec, isObscuredFn = null) {
+    const dangerMap = new Map();
     for (const b of engine.bombs) {
+      if (isObscuredFn && isObscuredFn(b.x, b.y)) continue;
       if (b.isRemote) {
-        // Pour les bombes télécommandées du joueur local, léger aperçu permanent très discret
         if (b.ownerId !== engine.localPlayerId) continue;
       } else if (b.fuse > 0.72) {
         continue;
       }
       const urgency = b.isRemote ? 0.14 : Math.min(1, (0.72 - b.fuse) / 0.72);
       const addCell = (tx, ty) => {
+        if (isObscuredFn && isObscuredFn(tx + 0.5, ty + 0.5)) return;
         const key = `${tx},${ty}`;
         const prev = dangerMap.get(key);
         if (!prev || urgency > prev.urgency) {
-          dangerMap.set(key, { x: tx, y: ty, urgency, isRevenge: !!b.isRevenge, isRemote: !!b.isRemote });
+          dangerMap.set(key, { x: tx, y: ty, urgency, isRevenge: !!b.isRevenge, isRemote: !!b.isRemote, isNapalm: !!b.isNapalm });
         }
       };
       addCell(b.tx, b.ty);
@@ -73,6 +74,10 @@ const RenderEffects = (() => {
         const a = (0.14 + cell.urgency * 0.22) * pulse;
         ctx.fillStyle = `rgba(56, 189, 248, ${a.toFixed(2)})`;
         ctx.strokeStyle = `rgba(125, 211, 252, ${(a + 0.18).toFixed(2)})`;
+      } else if (cell.isNapalm) {
+        const a = (0.16 + cell.urgency * 0.26) * pulse;
+        ctx.fillStyle = `rgba(255, 77, 46, ${a.toFixed(2)})`;
+        ctx.strokeStyle = `rgba(255, 160, 80, ${(a + 0.18).toFixed(2)})`;
       } else {
         const a = (0.12 + cell.urgency * 0.24) * pulse;
         ctx.fillStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
@@ -82,6 +87,105 @@ const RenderEffects = (() => {
       roundRectPath(ctx, px + pad, py + pad, w, w, Math.max(3, T * 0.16));
       ctx.fill();
       ctx.stroke();
+    }
+  }
+
+  // Traînées de feu Napalm (mortelles jusqu'aux 0.45 dernières secondes)
+  function drawFireTrails(ctx, T, tSec) {
+    if (!engine.fireTrails || engine.fireTrails.length === 0) return;
+    for (const tr of engine.fireTrails) {
+      const px = tr.tx * T;
+      const py = tr.ty * T;
+      const lethal = tr.timer > 0.45;
+      const fade = lethal ? 1 : Math.max(0, tr.timer / 0.45);
+      const flick = 0.85 + 0.15 * Math.sin(tSec * 16 + tr.tx * 2.1 + tr.ty * 3.7);
+
+      ctx.save();
+      ctx.globalAlpha = fade * 0.9;
+      // Lit de braises cramoisies
+      const pad = T * 0.1;
+      ctx.fillStyle = '#b91c1c';
+      roundRectPath(ctx, px + pad, py + pad, T - pad * 2, T - pad * 2, T * 0.22);
+      ctx.fill();
+
+      // Flammes vacillantes
+      ctx.fillStyle = '#ff5722';
+      const p2 = T * (0.18 + (1 - flick) * 0.12);
+      roundRectPath(ctx, px + p2, py + p2, T - p2 * 2, T - p2 * 2, T * 0.2);
+      ctx.fill();
+
+      // Cœur jaune vif si toujours mortel
+      if (lethal) {
+        ctx.fillStyle = '#fde047';
+        const r = T * (0.16 * flick);
+        ctx.beginPath();
+        ctx.arc(px + T * 0.5 + Math.sin(tSec * 11 + tr.tx) * T * 0.08, py + T * 0.48 + Math.cos(tSec * 13 + tr.ty) * T * 0.08, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // Zones de Smoke temporaires : opaques vues de l'extérieur, translucides quand tu es dedans !
+  function drawSmokeZones(ctx, T, tSec, insideIds) {
+    if (!engine.smokeZones || engine.smokeZones.length === 0) return;
+    for (const z of engine.smokeZones) {
+      const cx = z.x * T;
+      const cy = z.y * T;
+      const r = z.radius * T;
+      const age = z.maxLife - z.life;
+      const fadeIn = Math.min(1, age / 0.65);
+      const fadeOut = Math.min(1, z.life / 1.0);
+      const env = Math.max(0, Math.min(fadeIn, fadeOut));
+      const isInside = insideIds && insideIds.has(z.id);
+
+      ctx.save();
+      if (isInside) {
+        // À l'intérieur : brouillard très léger + bordure pointillée nette -> tu vois TOUT !
+        ctx.globalAlpha = env * 0.16;
+        ctx.fillStyle = '#cbd5e1';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = env * 0.65;
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // À l'extérieur : nuage de fumée dense & stylisé masquant bombes et joueurs dedans
+        ctx.globalAlpha = env * 0.94;
+        const grad = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, r * 1.04);
+        grad.addColorStop(0, '#3b4558');
+        grad.addColorStop(0.75, '#2b3342');
+        grad.addColorStop(1, 'rgba(30, 38, 52, 0.72)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Volutes douces animées autour du bord du nuage
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.24)';
+        for (let k = 0; k < 6; k++) {
+          const ang = (k / 6) * Math.PI * 2 + tSec * 0.28 + z.id;
+          const px = cx + Math.cos(ang) * r * 0.62;
+          const py = cy + Math.sin(ang) * r * 0.62;
+          ctx.beginPath();
+          ctx.arc(px, py, r * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
   }
 
@@ -220,6 +324,8 @@ const RenderEffects = (() => {
     roundRectPath,
     drawScorches,
     drawBombRangeHints,
+    drawFireTrails,
+    drawSmokeZones,
     drawAirdrop,
     drawThrownBomb,
     drawParticlesAndText
