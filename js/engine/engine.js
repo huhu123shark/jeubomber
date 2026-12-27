@@ -269,12 +269,7 @@ class BombermanEngine {
       });
     }
 
-    const mapLbl = (MAP_DEFS[this.effectiveMap] || MAP_DEFS.classic).label;
-    const sub = this.roundMutator !== 'none'
-      ? `${mapLbl} • ${mutDef.icon} ${mutDef.label}`
-      : `${mapLbl} • ${presetDef.label}`;
-    if (!startInCountdown) this.bannerTimer = 0;
-    else this.bannerTimer = 0;
+    this.bannerTimer = 0;
     this.emitEvent('round_start', {
       round: this.roundNumber, seed,
       map: this.effectiveMap, preset: this.effectivePreset, mutator: this.roundMutator,
