@@ -622,14 +622,49 @@ const Renderer = (() => {
     ctx.fill();
   }
 
+  function formatPlayerLabel(name) {
+    if (!name) return '';
+    const cleaned = String(name).replace(/\s*\(Vous\)$/i, '').trim();
+    return cleaned.length > 11 ? `${cleaned.slice(0, 10)}…` : cleaned;
+  }
+
+  function drawPlayerName(p, cx, labelY, T, isLocal, isGhost = false) {
+    if (engine.phase === 'menu') return;
+    const label = formatPlayerLabel(p.name);
+    if (!label) return;
+    const fontSize = Math.max(8, Math.min(11, Math.round(T * 0.27)));
+    ctx.save();
+    ctx.font = `${isLocal ? 700 : 600} ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = isGhost ? 'rgba(2, 6, 23, 0.5)' : 'rgba(2, 6, 23, 0.72)';
+    ctx.strokeText(label, cx, labelY);
+    if (isGhost) {
+      ctx.fillStyle = isLocal ? 'rgba(125, 211, 252, 0.75)' : 'rgba(186, 230, 253, 0.45)';
+    } else if (isLocal) {
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.92)';
+    } else {
+      ctx.fillStyle = T < 16 ? 'rgba(241, 245, 249, 0.58)' : 'rgba(241, 245, 249, 0.74)';
+    }
+    ctx.fillText(label, cx, labelY);
+    ctx.restore();
+  }
+
   function drawPlayer(p, T, tSec) {
-    if (p.invulnTimer > 0 && Math.floor(tSec * 16) % 2 === 0) return;
     const pal = PLAYER_PALETTES[p.colorIndex % PLAYER_PALETTES.length];
     const cx = p.x * T;
     const cy = p.y * T;
     const isLocal = p.id === engine.localPlayerId;
     const isWinner = engine.phase === 'round_over' && p.id === engine.roundWinnerId;
+    const isInvuln = p.invulnTimer > 0;
     const walkBob = (p.moving ? Math.abs(Math.sin(p.animTime)) * (T * 0.08) : 0) + (isWinner ? Math.abs(Math.sin(tSec * 10)) * (T * 0.3) : 0);
+
+    ctx.save();
+    if (isInvuln) {
+      ctx.globalAlpha = (Math.floor(tSec * 14) % 2 === 0) ? 0.45 : 0.96;
+    }
 
     // Halo au sol pour le joueur local — impossible de se perdre même à 32 joueurs !
     if (isLocal) {
@@ -701,6 +736,15 @@ const Renderer = (() => {
       ctx.beginPath(); ctx.arc(cx, cy - T * 0.04 - walkBob, T * 0.42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
 
+    // Aura d'invincibilité après dégât / résurrection
+    if (isInvuln) {
+      const invPulse = 0.44 + 0.05 * Math.sin(tSec * 18);
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.92)';
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(cx, cy - T * 0.04 - walkBob, T * invPulse, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+
     // Chevron local discret et ultra net
     if (isLocal) {
       const indY = headY - T * 0.56 + Math.sin(tSec * 6) * 2;
@@ -712,6 +756,11 @@ const Renderer = (() => {
       ctx.closePath();
       ctx.fill();
     }
+
+    ctx.restore();
+
+    // Pseudo discret sous les pieds (sans fond opaque pour ne pas gêner la lisibilité)
+    drawPlayerName(p, cx, cy + T * 0.38, T, isLocal, false);
 
     if (p.emote && p.emoteTimer > 0) {
       const ey = headY - T * 0.86;
@@ -825,6 +874,9 @@ const Renderer = (() => {
     }
 
     ctx.restore();
+
+    // Pseudo très discret sous le fantôme
+    drawPlayerName(g, cx, floatY + r * 0.95, T, isLocal, true);
   }
 
   window.addEventListener('resize', resizeCanvas);

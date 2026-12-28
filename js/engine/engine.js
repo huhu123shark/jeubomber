@@ -369,19 +369,40 @@ class BombermanEngine {
     }
   }
 
-  // Scaling progressif des bombes fantômes : doux en early game, plus menaçant en mid/late game
+  // Scaling dynamique des fantômes :
+  // - Buff quand il y a peu de joueurs (petites parties <= 6j)
+  // - Nerf progressif à mesure que le nombre de fantômes actifs augmente
+  // - Progression légère au fil de la manche
   getGhostStats() {
     const total = Math.max(30, this.roundTimeLimit || this.config.timeLimit || 105);
     const elapsedFrac = Math.max(0, Math.min(1, 1 - (this.timeRemaining / total)));
-    // Cooldown : 5.4s en early -> 2.7s en late
-    const cooldown = +(5.4 - elapsedFrac * 2.7).toFixed(2);
-    // Télégraphe chute : 0.92s en early -> 0.60s en late
-    const dropDuration = +(0.92 - elapsedFrac * 0.32).toFixed(2);
-    // Mèche : 1.70s en early -> 1.05s en late
-    const fuse = +(1.70 - elapsedFrac * 0.65).toFixed(2);
-    // Portée : 1 en early (<35%), 2 en mid (35-80%), 3 en late (>80%)
-    const range = elapsedFrac < 0.35 ? 1 : (elapsedFrac < 0.80 ? 2 : 3);
-    return { cooldown, dropDuration, fuse, range, elapsedFrac };
+
+    const totalPlayers = Math.max(2, this.players.length || this.config.playerCount || 4);
+    const ghostCount = Math.max(1, this.players.filter((p) => !p.alive && p.revenge).length);
+
+    // Buff petites parties : 1.0 à <=4 joueurs, 0.5 à 6 joueurs, 0.0 à >=8 joueurs
+    const smallLobbyBuff = Math.max(0, Math.min(1, (8 - totalPlayers) / 4));
+    // Nerf de foule : 0 pour 1 fantôme, puis augmente à chaque fantôme supplémentaire
+    const extraGhosts = Math.max(0, ghostCount - 1);
+    const crowdCdMult = Math.min(2.8, 1 + extraGhosts * 0.22);
+
+    const baseCd = 4.8 - elapsedFrac * 2.1;
+    const cooldown = +Math.max(1.8, Math.min(12.0, baseCd * (1 - 0.28 * smallLobbyBuff) * crowdCdMult)).toFixed(2);
+
+    const baseDrop = 0.86 - elapsedFrac * 0.28;
+    const dropDuration = +Math.max(0.45, Math.min(1.25, baseDrop * (1 - 0.18 * smallLobbyBuff) + Math.min(0.45, extraGhosts * 0.055))).toFixed(2);
+
+    const baseFuse = 1.55 - elapsedFrac * 0.55;
+    const fuse = +Math.max(0.85, Math.min(1.95, baseFuse * (1 - 0.15 * smallLobbyBuff) + Math.min(0.55, extraGhosts * 0.065))).toFixed(2);
+
+    const speed = +Math.max(3.8, Math.min(7.0, 5.5 + 1.3 * smallLobbyBuff - Math.min(1.8, extraGhosts * 0.20))).toFixed(2);
+
+    let range = elapsedFrac < 0.35 ? 1 : (elapsedFrac < 0.80 ? 2 : 3);
+    if (smallLobbyBuff >= 0.5 && ghostCount <= 2) range = Math.min(3, range + 1);
+    if (ghostCount >= 6) range = Math.max(1, range - 1);
+    if (ghostCount >= 12) range = 1;
+
+    return { cooldown, dropDuration, fuse, range, speed, elapsedFrac, ghostCount };
   }
 
   isTileSolidForWalk(tx, ty, player) {

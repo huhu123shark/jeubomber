@@ -185,13 +185,13 @@ const PlayerPhysics = (() => {
   }
 
   function enterRevengeMode(eng, p) {
-    const gStats = eng.getGhostStats();
     p.x = Math.max(1.5, Math.min(eng.cols - 1.5, p.x));
     p.y = Math.max(1.5, Math.min(eng.rows - 1.5, p.y));
     p.revenge = true;
     p.revengeUsed = true;
+    const gStats = eng.getGhostStats();
     p.revengeMaxCd = gStats.cooldown;
-    p.revengeCooldown = Math.max(1.5, gStats.cooldown * 0.55);
+    p.revengeCooldown = Math.max(1.2, gStats.cooldown * 0.5);
     p.moving = false;
     p.iceVx = 0;
     p.iceVy = 0;
@@ -216,7 +216,8 @@ const PlayerPhysics = (() => {
     const rawLen = Math.hypot(rx, ry);
     if (rawLen > 0.12) {
       const mag = Math.min(1, rawLen);
-      const spd = 5.4 * mag * dt;
+      const ghostSpd = eng.getGhostStats().speed || 5.4;
+      const spd = ghostSpd * mag * dt;
       const nx = rx / rawLen;
       const ny = ry / rawLen;
       p.x = Math.max(minX, Math.min(maxX, p.x + nx * spd));
@@ -243,7 +244,7 @@ const PlayerPhysics = (() => {
       for (let j = 0; j < eng.players.length; j++) {
         if (i === j) continue;
         const b = eng.players[j];
-        if (!b.alive || b.curseTransferCd > 0) continue;
+        if (!b.alive || b.invulnTimer > 0 || b.curseTransferCd > 0) continue;
         if (Math.hypot(a.x - b.x, a.y - b.y) < 0.72) {
           // Transfère la dernière malédiction active vers b (qui peut la cumuler avec les siennes !)
           const curse = a.curses.pop();

@@ -214,6 +214,14 @@ const Combat = (() => {
     eng.fireTrails.push({ tx, ty, ownerId, timer: duration, maxTimer: duration });
   }
 
+  function absorbHitWithShield(eng, p, burstCount = 16) {
+    p.shield = false;
+    p.invulnTimer = BM.HIT_INVULN_DURATION || 1.8;
+    sfx.playShield();
+    eng.spawnBurst(p.x, p.y, '#38bdf8', burstCount);
+    eng.addFloatingText(p.x, p.y - 0.55, '🛡️ INVINCIBLE !', '#38bdf8');
+  }
+
   function updateFireTrails(eng, dt) {
     for (let i = eng.fireTrails.length - 1; i >= 0; i--) {
       const tr = eng.fireTrails[i];
@@ -228,11 +236,7 @@ const Combat = (() => {
           if (!p.alive || p.invulnTimer > 0) continue;
           if (Math.abs(p.x - (tr.tx + 0.5)) < 0.48 && Math.abs(p.y - (tr.ty + 0.5)) < 0.48) {
             if (p.shield) {
-              p.shield = false;
-              p.invulnTimer = 1.1;
-              sfx.playShield();
-              eng.spawnBurst(p.x, p.y, '#38bdf8', 14);
-              eng.addFloatingText(p.x, p.y - 0.55, '🛡️ BOUCLIER BRISÉ !', '#38bdf8');
+              absorbHitWithShield(eng, p, 14);
               continue;
             }
             killPlayer(eng, p, tr.ownerId, Math.hypot(p.x - (tr.tx + 0.5), p.y - (tr.ty + 0.5)), false);
@@ -266,11 +270,7 @@ const Combat = (() => {
           if (!p.alive || p.invulnTimer > 0) continue;
           if (Math.abs(p.x - (f.tx + 0.5)) < 0.52 && Math.abs(p.y - (f.ty + 0.5)) < 0.52) {
             if (p.shield) {
-              p.shield = false;
-              p.invulnTimer = 1.1;
-              sfx.playShield();
-              eng.spawnBurst(p.x, p.y, '#38bdf8', 18);
-              eng.addFloatingText(p.x, p.y - 0.55, '🛡️ BOUCLIER BRISÉ !', '#38bdf8');
+              absorbHitWithShield(eng, p, 18);
               continue;
             }
             const ox = f.originX !== undefined ? f.originX : (f.tx + 0.5);
