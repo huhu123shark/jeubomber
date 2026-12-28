@@ -216,10 +216,10 @@ const Combat = (() => {
 
   function absorbHitWithShield(eng, p, burstCount = 16) {
     p.shield = false;
-    p.invulnTimer = BM.HIT_INVULN_DURATION || 1.8;
+    p.invulnTimer = BM.HIT_INVULN_DURATION || 1.1;
     sfx.playShield();
     eng.spawnBurst(p.x, p.y, '#38bdf8', burstCount);
-    eng.addFloatingText(p.x, p.y - 0.55, '🛡️ INVINCIBLE !', '#38bdf8');
+    eng.addFloatingText(p.x, p.y - 0.55, '🛡️ INVINCIBLE !', '#fde047');
   }
 
   function updateFireTrails(eng, dt) {
@@ -234,7 +234,8 @@ const Combat = (() => {
       if (tr.timer > 0.45) {
         for (const p of eng.players) {
           if (!p.alive || p.invulnTimer > 0) continue;
-          if (Math.abs(p.x - (tr.tx + 0.5)) < 0.48 && Math.abs(p.y - (tr.ty + 0.5)) < 0.48) {
+          // Hitbox alignée sur les braises visuelles (pad = 0.1 -> rayon 0.40) pour éviter les touches fantômes
+          if (Math.abs(p.x - (tr.tx + 0.5)) < 0.40 && Math.abs(p.y - (tr.ty + 0.5)) < 0.40) {
             if (p.shield) {
               absorbHitWithShield(eng, p, 14);
               continue;
@@ -501,6 +502,57 @@ const Combat = (() => {
     eng.pushKillFeed('📦 Largage mystère au centre !', '#fbbf24');
   }
 
+  function triggerZoneCrumble(eng) {
+    const maxRing = Math.max(1, Math.min(Math.floor((eng.cols - 2) / 2), Math.floor((eng.rows - 2) / 2)));
+    for (let y = 1; y < eng.rows - 1; y++) {
+      for (let x = 1; x < eng.cols - 1; x++) {
+        const cell = eng.grid[y][x];
+        if (cell !== TILE_SOFT && cell !== TILE_HARD) continue;
+        const distFromEdge = Math.min(x - 1, eng.cols - 2 - x, y - 1, eng.rows - 2 - y);
+        const delay = (distFromEdge / maxRing) * 0.65 + eng.rng() * 0.14;
+        eng.crumblingBlocks.push({
+          x, y,
+          kind: cell,
+          delay,
+          started: false,
+          progress: 0
+        });
+      }
+    }
+    if (eng.crumblingBlocks.length > 0) {
+      eng.shakeTimer = Math.max(eng.shakeTimer, 0.35);
+      eng.shakeAmp = Math.max(eng.shakeAmp, 2.8);
+    }
+  }
+
+  function updateCrumblingBlocks(eng, dt) {
+    if (!eng.crumblingBlocks || eng.crumblingBlocks.length === 0) return;
+    let burstBudget = 4;
+    for (let i = eng.crumblingBlocks.length - 1; i >= 0; i--) {
+      const cb = eng.crumblingBlocks[i];
+      if (!cb.started) {
+        cb.delay -= dt;
+        if (cb.delay <= 0) {
+          cb.started = true;
+          cb.progress = 0;
+          if (eng.grid[cb.y] && eng.grid[cb.y][cb.x] !== TILE_PRESSURE) {
+            eng.grid[cb.y][cb.x] = TILE_EMPTY;
+          }
+          if (eng.hiddenItems[cb.y]) eng.hiddenItems[cb.y][cb.x] = null;
+          if (burstBudget > 0) {
+            burstBudget--;
+            eng.spawnBurst(cb.x + 0.5, cb.y + 0.5, cb.kind === TILE_HARD ? '#94a3b8' : '#d6a26f', 4);
+          }
+        }
+        continue;
+      }
+      cb.progress += dt / 0.34;
+      if (cb.progress >= 1) {
+        eng.crumblingBlocks.splice(i, 1);
+      }
+    }
+  }
+
   function updateSuddenDeath(eng, dt) {
     for (let i = eng.fallingBlocks.length - 1; i >= 0; i--) {
       const fb = eng.fallingBlocks[i];
@@ -510,7 +562,20 @@ const Combat = (() => {
         placePressureBlock(eng, fb.x, fb.y);
       }
     }
-    if (eng.suddenDeathQueue.length === 0) return;
+    if (eng.timeRemaining <= 0 && !eng.suddenDeathAccelAnnounced && eng.suddenDeathQueue.length > 0) {
+      eng.suddenDeathAccelAnnounced = true;
+      sfx.playHurry();
+      eng.showBanner('⚡ ZONE ACCÉLÉRÉE !', 'Fermeture finale imminente', 1.6);
+      eng.pushKillFeed('⚡ Fermeture finale : la zone accélère !', '#fb7185');
+    }
+    if (eng.suddenDeathQueue.length === 0) {
+      if (eng.fallingBlocks.length === 0 && !eng.zoneClosedAnnounced) {
+        eng.zoneClosedAnnounced = true;
+        eng.showBanner('🏁 ZONE FERMÉE !', 'Plus aucun abri', 1.8);
+        eng.pushKillFeed('🏁 La zone est complètement fermée !', '#f43f5e');
+      }
+      return;
+    }
     eng.suddenDeathTimer -= dt;
     if (eng.suddenDeathTimer <= 0) {
       eng.suddenDeathTimer = eng.timeRemaining <= 0 ? 0.12 : 0.28;
@@ -550,6 +615,8 @@ const Combat = (() => {
     killPlayer,
     checkItemPickup,
     updateAirdrops,
+    triggerZoneCrumble,
+    updateCrumblingBlocks,
     updateSuddenDeath
   };
 })();

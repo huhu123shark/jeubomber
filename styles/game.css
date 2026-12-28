@@ -48,6 +48,12 @@
   min-width: 84px;
   text-align: center;
 }
+#timer-box.hurry-warn {
+  color: #111827;
+  background: #fbbf24;
+  border-color: #fef08a;
+  animation: pulseHurry 0.7s infinite alternate;
+}
 #timer-box.hurry {
   color: #fff;
   background: var(--rose);

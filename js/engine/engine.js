@@ -70,12 +70,16 @@ class BombermanEngine {
     this.roster = null;
 
     this.timeRemaining = 120;
+    this.hurryWarningTriggered = false;
     this.hurryTriggered = false;
+    this.suddenDeathAccelAnnounced = false;
+    this.zoneClosedAnnounced = false;
     this.suddenDeathQueue = [];
     this.suddenDeathTimer = 0;
     this.airdropTimer = 20;
     this.smokeSpawnTimer = 2.5;
     this.fallingBlocks = [];
+    this.crumblingBlocks = [];
     this.shakeTimer = 0;
     this.shakeAmp = 0;
     this.hitstopTimer = 0;
@@ -189,7 +193,10 @@ class BombermanEngine {
     const roundTime = this.config.preset === 'random' ? presetDef.timeLimit : this.config.timeLimit;
     this.roundTimeLimit = Math.max(30, roundTime);
     this.timeRemaining = this.roundTimeLimit;
+    this.hurryWarningTriggered = false;
     this.hurryTriggered = false;
+    this.suddenDeathAccelAnnounced = false;
+    this.zoneClosedAnnounced = false;
     this.suddenDeathTimer = 0;
     this.airdropTimer = this.roundMutator === 'loot_rain' ? 7 : (this.timeRemaining <= 45 ? 10 : 18);
     this.smokeSpawnTimer = 2.0;
@@ -200,6 +207,7 @@ class BombermanEngine {
     this.firstBloodDone = false;
     this.multiKillMap.clear();
     this.fallingBlocks = [];
+    this.crumblingBlocks = [];
     this.bombs = [];
     this.thrownBombs = [];
     this.flames = [];
@@ -405,6 +413,11 @@ class BombermanEngine {
     return { cooldown, dropDuration, fuse, range, speed, elapsedFrac, ghostCount };
   }
 
+  getHurryThreshold() {
+    const totalT = this.roundTimeLimit || this.config.timeLimit || 120;
+    return Math.min(35, totalT * 0.35);
+  }
+
   isTileSolidForWalk(tx, ty, player) {
     if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) return true;
     const cell = this.grid[ty][tx];
@@ -476,6 +489,7 @@ class BombermanEngine {
       this.phaseTimer -= FIXED_DT;
       Combat.updateFlames(this, FIXED_DT);
       Combat.updateFireTrails(this, FIXED_DT);
+      Combat.updateCrumblingBlocks(this, FIXED_DT);
       this.updateSmokeZones(FIXED_DT);
       this.updateParticles(FIXED_DT);
       this.updateConfetti(FIXED_DT);
@@ -496,15 +510,24 @@ class BombermanEngine {
     }
 
     this.timeRemaining = Math.max(0, this.timeRemaining - FIXED_DT);
-    const totalT = this.roundTimeLimit || this.config.timeLimit || 120;
-    const hurryThreshold = Math.min(35, totalT * 0.35);
+    const hurryThreshold = this.getHurryThreshold();
+    if (!this.hurryWarningTriggered && !this.hurryTriggered && this.timeRemaining <= hurryThreshold + 5) {
+      this.hurryWarningTriggered = true;
+      sfx.playBounce();
+      this.showBanner('⚠️ ZONE EN APPROCHE !', 'Fermeture dans 5 s · Les blocs vont s\'effondrer', 2.2);
+      this.pushKillFeed('⚠️ La zone se referme dans 5 s !', '#fbbf24');
+    }
     if (!this.hurryTriggered && this.timeRemaining <= hurryThreshold) {
       this.hurryTriggered = true;
       sfx.playHurry();
-      this.showBanner('HURRY UP !', 'Chute des blocs de pression', 1.8);
+      this.showBanner('🚨 FERMETURE DE LA ZONE !', 'Tous les blocs s\'effondrent · Rejoignez le centre !', 2.4);
+      this.pushKillFeed('🚨 La zone se referme ! Tous les blocs sont détruits !', '#f43f5e');
       for (const p of this.players) if (p.revenge) p.revenge = false;
+      Combat.triggerZoneCrumble(this);
+      this.suddenDeathTimer = 1.05;
     }
 
+    Combat.updateCrumblingBlocks(this, FIXED_DT);
     if (this.hurryTriggered) Combat.updateSuddenDeath(this, FIXED_DT);
     else if (this.config.enableAirdrops) Combat.updateAirdrops(this, FIXED_DT);
 
@@ -609,6 +632,10 @@ class BombermanEngine {
     }
     for (let i = this.fallingBlocks.length - 1; i >= 0; i--) {
       this.fallingBlocks[i].progress = Math.min(1, this.fallingBlocks[i].progress + dt / 0.22);
+    }
+    for (let i = this.crumblingBlocks.length - 1; i >= 0; i--) {
+      this.crumblingBlocks[i].progress += dt / 0.34;
+      if (this.crumblingBlocks[i].progress >= 1) this.crumblingBlocks.splice(i, 1);
     }
 
     this.updateScorches(dt);
@@ -780,6 +807,7 @@ class BombermanEngine {
       ft: this.fireTrails.map((tr) => [tr.tx, tr.ty, +tr.timer.toFixed(2), +tr.maxTimer.toFixed(2)]),
       sz: this.smokeZones.map((z) => [z.id, +z.x.toFixed(2), +z.y.toFixed(2), +z.radius.toFixed(2), +z.life.toFixed(2), +z.maxLife.toFixed(2)]),
       fb: this.fallingBlocks.map((fb) => [fb.x, fb.y, +fb.progress.toFixed(2)]),
+      cb: this.crumblingBlocks.filter((cb) => cb.started).map((cb) => [cb.x, cb.y, cb.kind, +cb.progress.toFixed(2)]),
       ev: events
     };
   }
@@ -887,6 +915,9 @@ class BombermanEngine {
     }
     if (Array.isArray(snap.fb)) {
       this.fallingBlocks = snap.fb.map((arr) => ({ x: arr[0], y: arr[1], progress: arr[2] }));
+    }
+    if (Array.isArray(snap.cb)) {
+      this.crumblingBlocks = snap.cb.map((arr) => ({ x: arr[0], y: arr[1], kind: arr[2], delay: 0, started: true, progress: arr[3] }));
     }
     if (Array.isArray(snap.ev)) {
       for (const ev of snap.ev) {

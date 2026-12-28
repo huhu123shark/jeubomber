@@ -63,7 +63,10 @@ const HUD = (() => {
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
     const ss = String(sec % 60).padStart(2, '0');
     elTimer.textContent = `${mm}:${ss}`;
-    elTimer.classList.toggle('hurry', engine.hurryTriggered && engine.phase === 'playing');
+    const isHurry = engine.hurryTriggered && engine.phase === 'playing';
+    const isHurryWarn = !engine.hurryTriggered && engine.phase === 'playing' && engine.timeRemaining <= engine.getHurryThreshold() + 5;
+    elTimer.classList.toggle('hurry', isHurry);
+    elTimer.classList.toggle('hurry-warn', isHurryWarn);
 
     // Killfeed overlay : ne reconstruit que si un message a été ajouté/retiré (animations fluides !)
     if (elKillFeed) {

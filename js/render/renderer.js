@@ -324,6 +324,15 @@ const Renderer = (() => {
       }
     }
 
+    // 1b. Blocs en cours d'effondrement lors de la fermeture de la zone
+    if (engine.crumblingBlocks && engine.crumblingBlocks.length > 0) {
+      for (const cb of engine.crumblingBlocks) {
+        if (!cb.started) continue;
+        if (isFogMap && !isFogTileVis(cb.x, cb.y)) continue;
+        drawCrumblingBlock(cb, T, theme);
+      }
+    }
+
     // 2. Marques de brûlure & traînées de feu Napalm (masquées hors vision en Brouillard)
     RenderEffects.drawScorches(ctx, T, isFogMap ? isFogTileVis : null);
     RenderEffects.drawFireTrails(ctx, T, tSec, isFogMap ? isFogTileVis : null);
@@ -464,6 +473,31 @@ const Renderer = (() => {
     ctx.moveTo(px + T * 0.72, py + T * 0.24);
     ctx.lineTo(px + T * 0.28, py + T * 0.62);
     ctx.stroke();
+  }
+
+  function drawCrumblingBlock(cb, T, theme) {
+    const p = Math.max(0, Math.min(1, cb.progress));
+    const cx = (cb.x + 0.5) * T;
+    const cy = (cb.y + 0.5) * T;
+    const shake = Math.sin(p * 44) * T * 0.07 * (1 - p);
+    const scale = 1 - p * 0.68;
+    const rot = (p * 0.28) * (((cb.x + cb.y) % 2 === 0) ? 1 : -1);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - p * 0.95);
+    ctx.translate(cx + shake, cy + p * T * 0.12);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    if (cb.kind === TILE_HARD) drawHardBlock(-T * 0.5, -T * 0.5, T, theme);
+    else drawSoftBlock(-T * 0.5, -T * 0.5, T, theme);
+
+    // Flash chaud de fracture au moment où le bloc cède
+    if (p < 0.55) {
+      ctx.fillStyle = `rgba(254, 240, 138, ${((0.55 - p) * 0.95).toFixed(2)})`;
+      RenderEffects.roundRectPath(ctx, -T * 0.46, -T * 0.46, T * 0.92, T * 0.92, Math.max(2, T * 0.12));
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   function drawPressureBlock(px, py, T) {
@@ -663,7 +697,7 @@ const Renderer = (() => {
 
     ctx.save();
     if (isInvuln) {
-      ctx.globalAlpha = (Math.floor(tSec * 14) % 2 === 0) ? 0.45 : 0.96;
+      ctx.globalAlpha = (Math.floor(tSec * 14) % 2 === 0) ? 0.62 : 1.0;
     }
 
     // Halo au sol pour le joueur local — impossible de se perdre même à 32 joueurs !
@@ -728,21 +762,57 @@ const Renderer = (() => {
       ctx.fillRect(vx + spread - 1, vy - T * 0.05, Math.max(2, T * 0.055), Math.max(3, T * 0.095));
     }
 
-    // Bouclier épuré
+    // Bouclier bien visible (bulle cyan brillante + anneau énergétique + reflet)
     if (p.shield) {
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.10)';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath(); ctx.arc(cx, cy - T * 0.04 - walkBob, T * 0.42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const shY = cy - T * 0.04 - walkBob;
+      const shR = T * (0.45 + 0.025 * Math.sin(tSec * 6));
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.26)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = Math.max(2.5, T * 0.085);
+      ctx.beginPath(); ctx.arc(cx, shY, shR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      // Anneau rotatif pointillé intérieur
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.82)';
+      ctx.lineWidth = Math.max(1.4, T * 0.045);
+      ctx.setLineDash([Math.max(4, T * 0.16), Math.max(3, T * 0.12)]);
+      ctx.save();
+      ctx.translate(cx, shY);
+      ctx.rotate(tSec * 2.2);
+      ctx.beginPath(); ctx.arc(0, 0, shR * 0.86, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      ctx.setLineDash([]);
+
+      // Reflet glossy haut-gauche
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = Math.max(1.8, T * 0.06);
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(cx, shY, shR * 0.76, -Math.PI * 0.82, -Math.PI * 0.42); ctx.stroke();
+      ctx.restore();
     }
 
-    // Aura d'invincibilité après dégât / résurrection
+    // Aura d'invincibilité très lisible (halo doré-blanc + arc de durée restante)
     if (isInvuln) {
-      const invPulse = 0.44 + 0.05 * Math.sin(tSec * 18);
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.92)';
-      ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.arc(cx, cy - T * 0.04 - walkBob, T * invPulse, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const invY = cy - T * 0.04 - walkBob;
+      const invR = T * (0.49 + 0.04 * Math.sin(tSec * 18));
+      const maxInv = p.invulnTimer > (BM.HIT_INVULN_DURATION || 1.1) + 0.05 ? 2.0 : (BM.HIT_INVULN_DURATION || 1.1);
+      const frac = Math.max(0, Math.min(1, p.invulnTimer / maxInv));
+
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.24)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = Math.max(2.2, T * 0.075);
+      ctx.beginPath(); ctx.arc(cx, invY, invR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      // Arc de compte à rebours doré autour du joueur
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = Math.max(3, T * 0.1);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx, invY, invR + T * 0.05, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Chevron local discret et ultra net
