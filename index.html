@@ -11,94 +11,81 @@
 </head>
 <body class="in-menu">
 <div id="app">
-  <!-- Barre supérieure HUD (en jeu) -->
+  <!-- Barre supérieure HUD épurée (en jeu) -->
   <header id="topbar">
-    <div class="brand">
-      <span class="brand-badge">💥</span>
-      <span class="title-full">JEUBOMBER</span>
+    <div class="top-left">
+      <div id="arena-pill" class="arena-pill">
+        <span id="arena-pill-icon">⚔️</span>
+        <span id="arena-pill-text">Classique</span>
+      </div>
+      <div id="alive-pill" class="alive-pill" title="Joueurs en vie">
+        <span class="alive-dot"></span>
+        <span id="alive-count">0/0</span>
+      </div>
     </div>
     <div id="timer-box">02:00</div>
     <div class="top-actions">
-      <button id="btn-zoom" class="btn-sm" title="Vue complète ou caméra suivie">Vue: Complète</button>
-      <button id="btn-touch-toggle" class="btn-sm" title="Commandes tactiles">Tactile</button>
-      <button id="btn-sound" class="btn-sm active">Son</button>
-      <button id="btn-guide" class="btn-sm">Aide</button>
-      <button id="btn-menu" class="btn-sm">Menu</button>
+      <button id="btn-zoom" class="btn-sm btn-ico" title="Vue complète ou caméra suivie">🔍</button>
+      <button id="btn-touch-toggle" class="btn-sm btn-ico" title="Commandes tactiles">🎮</button>
+      <button id="btn-sound" class="btn-sm btn-ico active" title="Son">🔊</button>
+      <button id="btn-guide" class="btn-sm btn-ico" title="Aide &amp; Bonus">?</button>
+      <button id="btn-menu" class="btn-sm" title="Menu">Menu</button>
     </div>
   </header>
 
-  <!-- Bandeau compact mobile -->
+  <!-- Bandeau compact mobile (conservé pour compatibilité mais fusionné avec le dock) -->
   <div id="mobile-hud">
     <div class="mhud-stats" id="mhud-stats"></div>
-    <div class="mhud-stats">
-      <button class="emote-btn" data-emote="😂" style="padding:2px 6px;font-size:13px;">😂</button>
-      <button class="emote-btn" data-emote="🔥" style="padding:2px 6px;font-size:13px;">🔥</button>
-      <button class="emote-btn" data-emote="💀" style="padding:2px 6px;font-size:13px;">💀</button>
-    </div>
     <div class="mhud-stats" id="mhud-scores"></div>
   </div>
 
-  <!-- Espace principal -->
+  <!-- Espace principal plein cadre -->
   <main id="workspace">
-    <aside class="sidebar">
-      <div class="card">
-        <div class="card-title">Classement</div>
-        <div id="scoreboard-list"></div>
+    <!-- Canvas central (maximisé) -->
+    <section id="stage-wrap">
+      <div id="canvas-shell">
+        <canvas id="game"></canvas>
+
+        <!-- Classement discret flottant en haut à gauche -->
+        <div id="scoreboard-float" class="scoreboard-float">
+          <div id="scoreboard-list"></div>
+        </div>
+
+        <div id="ghostHudBar" class="ghost-hud-bar hidden">
+          <span class="ghb-icon">👻</span>
+          <span class="ghb-text"><strong>FANTÔME</strong> · <kbd>Espace</kbd> Frappe</span>
+          <span id="ghostHudCd" class="ghb-cd">PRÊT</span>
+        </div>
+
+        <div id="killfeed"></div>
+
+        <div id="banner">
+          <div id="banner-main">READY</div>
+          <div id="banner-sub"></div>
+        </div>
+
+        <div id="countdownOverlay" class="countdown-overlay hidden">
+          <div class="countdown-num" id="countdownNum">3</div>
+          <div class="countdown-sub" id="countdownSub">Préparez-vous !</div>
+        </div>
       </div>
-      <div class="card">
-        <div class="card-title">Émotes (1–4)</div>
-        <div class="emote-row">
+
+      <!-- Dock HUD flottant épuré en bas de l'écran -->
+      <div id="hud-dock" class="hud-dock">
+        <div class="dock-stats">
+          <span class="dock-stat" title="Bombes simultanées">💣 <strong id="st-bombs">1</strong></span>
+          <span class="dock-stat" title="Portée d'explosion">🔥 <strong id="st-range">1</strong></span>
+          <span class="dock-stat" title="Vitesse">⚡ <strong id="st-speed">1</strong></span>
+        </div>
+        <div id="equip-status" class="dock-equip"></div>
+        <div class="dock-emotes" title="Émotes (touches 1-4)">
           <button class="emote-btn" data-emote="😂" type="button">😂</button>
           <button class="emote-btn" data-emote="😱" type="button">😱</button>
           <button class="emote-btn" data-emote="🔥" type="button">🔥</button>
           <button class="emote-btn" data-emote="💀" type="button">💀</button>
         </div>
       </div>
-      <div class="card">
-        <div class="card-title">Contrôles</div>
-        <div class="key-row"><span>Bouger</span><span><span class="kbd">Flèches</span> / <span class="kbd">ZQSD</span></span></div>
-        <div class="key-row"><span>Bombe / Frappe</span><span><span class="kbd">Espace</span> / <span class="kbd">J</span></span></div>
-        <div class="key-row"><span>Détonateur</span><span><span class="kbd">E</span> / <span class="kbd">K</span> / <span class="kbd">Shift</span></span></div>
-      </div>
-    </aside>
-
-    <!-- Canvas central (plein écran derrière le menu) -->
-    <section id="stage-wrap">
-      <div id="canvas-shell">
-        <canvas id="game"></canvas>
-        <div id="ghostHudBar" class="ghost-hud-bar hidden">
-          <span class="ghb-icon">👻</span>
-          <span class="ghb-text"><strong>TU ES FANTÔME</strong> · Plane librement · <kbd>Espace</kbd> = Frappe (1 kill = retour)</span>
-          <span id="ghostHudCd" class="ghb-cd">PRÊT</span>
-        </div>
-        <div id="killfeed"></div>
-        <div id="banner">
-          <div id="banner-main">READY</div>
-          <div id="banner-sub"></div>
-        </div>
-        <div id="countdownOverlay" class="countdown-overlay hidden">
-          <div class="countdown-num" id="countdownNum">3</div>
-          <div class="countdown-sub" id="countdownSub">Préparez-vous !</div>
-        </div>
-      </div>
     </section>
-
-    <aside class="sidebar right">
-      <div class="card">
-        <div class="card-title">Équipement</div>
-        <div class="stat-grid">
-          <div class="stat-box"><div class="stat-lbl">Bombes</div><div class="stat-val" id="st-bombs">1</div></div>
-          <div class="stat-box"><div class="stat-lbl">Portée</div><div class="stat-val" id="st-range">1</div></div>
-          <div class="stat-box"><div class="stat-lbl">Vitesse</div><div class="stat-val" id="st-speed">1</div></div>
-        </div>
-        <div id="equip-status" class="equip-list"></div>
-      </div>
-      <div class="card">
-        <div class="card-title">Manche en cours</div>
-        <div id="mutator-box"></div>
-        <div id="mode-info-text" style="font-size:11.5px; color:var(--muted); line-height:1.45; margin-top:8px;"></div>
-      </div>
-    </aside>
   </main>
 
   <!-- Commandes tactiles -->

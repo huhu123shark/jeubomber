@@ -125,8 +125,8 @@ class BombermanEngine {
     if (!fromRemote && typeof this.onVisualEvent === 'function') {
       this.onVisualEvent(['kf', text, color]);
     }
-    this.killFeed.unshift({ id: this.nextFeedId++, text, color, timer: 3.6, maxTimer: 3.6 });
-    if (this.killFeed.length > 3) this.killFeed.length = 3;
+    this.killFeed.unshift({ id: this.nextFeedId++, text, color, timer: 2.6, maxTimer: 2.6 });
+    if (this.killFeed.length > 2) this.killFeed.length = 2;
   }
 
   triggerEmote(playerId, emoji, fromRemote = false) {
@@ -171,8 +171,8 @@ class BombermanEngine {
     this.rng = createRNG(seed);
     this.tick = 0;
     this.phase = startInCountdown ? 'countdown' : 'intro';
-    // Durée confortable (~5.2 s) pour bien lire l'arène, le mode, le mutateur et les règles (skippable en solo)
-    this.phaseTimer = startInCountdown ? 1.65 : 5.25;
+    // Intro fluide (~4.2 s, skippable en solo)
+    this.phaseTimer = startInCountdown ? 1.65 : 4.2;
     this.introDuration = this.phaseTimer;
     this.skipIntroRequested = false;
 
@@ -514,14 +514,14 @@ class BombermanEngine {
     if (!this.hurryWarningTriggered && !this.hurryTriggered && this.timeRemaining <= hurryThreshold + 5) {
       this.hurryWarningTriggered = true;
       sfx.playBounce();
-      this.showBanner('⚠️ ZONE EN APPROCHE !', 'Fermeture dans 5 s · Les blocs vont s\'effondrer', 2.2);
-      this.pushKillFeed('⚠️ La zone se referme dans 5 s !', '#fbbf24');
+      this.showBanner('ZONE DANS 5s', 'Rejoignez le centre', 1.8);
+      this.pushKillFeed('⚠️ Fermeture dans 5 s', '#fbbf24');
     }
     if (!this.hurryTriggered && this.timeRemaining <= hurryThreshold) {
       this.hurryTriggered = true;
       sfx.playHurry();
-      this.showBanner('🚨 FERMETURE DE LA ZONE !', 'Tous les blocs s\'effondrent · Rejoignez le centre !', 2.4);
-      this.pushKillFeed('🚨 La zone se referme ! Tous les blocs sont détruits !', '#f43f5e');
+      this.showBanner('FERMETURE DE LA ZONE', 'Effondrement des blocs', 2.0);
+      this.pushKillFeed('🚨 Fermeture de la zone', '#f43f5e');
       for (const p of this.players) if (p.revenge) p.revenge = false;
       Combat.triggerZoneCrumble(this);
       this.suddenDeathTimer = 1.05;

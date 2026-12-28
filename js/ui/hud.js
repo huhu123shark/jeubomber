@@ -17,8 +17,10 @@ const HUD = (() => {
   const elBannerMain = document.getElementById('banner-main');
   const elBannerSub = document.getElementById('banner-sub');
   const elKillFeed = document.getElementById('killfeed');
-  const elModeBadge = document.getElementById('mode-info-text');
-  const elMutatorBox = document.getElementById('mutator-box');
+  const elArenaPill = document.getElementById('arena-pill');
+  const elArenaPillIcon = document.getElementById('arena-pill-icon');
+  const elArenaPillText = document.getElementById('arena-pill-text');
+  const elAliveCount = document.getElementById('alive-count');
   const btnDetonate = document.getElementById('btn-touch-detonate');
   const btnTouchAction = document.getElementById('btn-touch-action');
   const elTouchAIcon = document.getElementById('touch-a-icon');
@@ -29,7 +31,7 @@ const HUD = (() => {
 
   let lastHudUpdate = 0;
   let lastKillFeedSig = '';
-  let lastMutatorKey = '';
+  let lastArenaSig = '';
   let lastCdText = '';
   let lastLocalState = 'alive'; // alive | ghost | dead
 
@@ -83,49 +85,68 @@ const HUD = (() => {
       });
     }
 
-    // Scoreboard
+    // Compteur en vie + Classement compact flottant (limité proprement si >8 joueurs)
+    const aliveTotal = engine.players.filter((p) => p.alive).length;
+    if (elAliveCount) elAliveCount.textContent = `${aliveTotal}/${engine.players.length}`;
+
+    let displayPlayers = engine.players;
+    if (displayPlayers.length > 8) {
+      const sorted = [...displayPlayers].sort((a, b) => {
+        if (a.id === engine.localPlayerId) return -1;
+        if (b.id === engine.localPlayerId) return 1;
+        const scDiff = (engine.scores[b.slot] || 0) - (engine.scores[a.slot] || 0);
+        if (scDiff !== 0) return scDiff;
+        return (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
+      });
+      displayPlayers = sorted.slice(0, 6);
+    }
+
     let sbHtml = '';
     let mobScoreHtml = '';
-    for (const p of engine.players) {
+    for (const p of displayPlayers) {
       const pal = PLAYER_PALETTES[p.colorIndex % PLAYER_PALETTES.length];
       const cls = ['player-row'];
       if (p.id === engine.localPlayerId) cls.push('local');
       if (p.revenge) cls.push('revenge');
       else if (p.disconnected || !p.alive) cls.push('dead');
-      const statusTxt = p.disconnected ? 'DÉCO.' : (p.revenge ? '👻 FANTÔME' : (p.alive ? '' : 'K.O.'));
+      const statusTxt = p.disconnected ? '✕' : (p.revenge ? '👻' : '');
+      const cleanName = String(p.name || '').replace(/\s*\(Vous\)$/i, '').trim();
       sbHtml += `
         <div class="${cls.join(' ')}">
           <div class="player-left">
             <span class="color-dot" style="background:${pal.body};"></span>
-            <span class="player-name">${escapeHtml(p.name)}</span>
+            <span class="player-name">${escapeHtml(cleanName)}</span>
             ${statusTxt ? `<span class="player-tag">${statusTxt}</span>` : ''}
           </div>
           <span class="trophies">${engine.scores[p.slot] || 0}/${engine.config.setsToWin}</span>
         </div>`;
       mobScoreHtml += `<span class="mhud-pill" style="border-left:3px solid ${pal.body};">${engine.scores[p.slot] || 0}</span>`;
     }
-    elScoreboard.innerHTML = sbHtml;
-    elMobScores.innerHTML = mobScoreHtml;
+    if (elScoreboard) elScoreboard.innerHTML = sbHtml;
+    if (elMobScores) elMobScores.innerHTML = mobScoreHtml;
 
-    if (elMutatorBox && engine.roundMutator !== lastMutatorKey) {
-      lastMutatorKey = engine.roundMutator;
-      const mut = MUTATOR_DEFS[engine.roundMutator] || MUTATOR_DEFS.none;
-      elMutatorBox.innerHTML = `
-        <div class="mutator-badge" style="border-color:${mut.color}55; background:${mut.color}1a;">
-          <span style="font-size:18px;">${mut.icon}</span>
-          <div>
-            <strong>${escapeHtml(mut.label)}</strong>
-            <small>${escapeHtml(mut.desc)}</small>
-          </div>
-        </div>`;
-    }
-
-    if (elModeBadge) {
-      const effMap = engine.effectiveMap || engine.config.mapType;
-      const effPre = engine.effectivePreset || engine.config.preset;
-      const mapLbl = (MAP_DEFS[effMap] || MAP_DEFS.classic).label;
-      const preLbl = (GAME_PRESETS[effPre] || GAME_PRESETS.classic).label;
-      elModeBadge.innerHTML = `${engine.networkMode ? '🌐 <strong>En ligne</strong>' : '🤖 <strong>Solo</strong>'} • ${escapeHtml(mapLbl)} • ${escapeHtml(preLbl)}`;
+    // Pill compacte Carte / Mutateur + accent visuel du cadre d'arène
+    const effMap = engine.effectiveMap || engine.config.mapType || 'classic';
+    const mutKey = engine.roundMutator || 'none';
+    const arenaSig = `${effMap}:${mutKey}`;
+    if (arenaSig !== lastArenaSig) {
+      lastArenaSig = arenaSig;
+      const mapDef = MAP_DEFS[effMap] || MAP_DEFS.classic;
+      const mutDef = MUTATOR_DEFS[mutKey] || MUTATOR_DEFS.none;
+      const hasMut = mutKey !== 'none';
+      const accent = hasMut ? mutDef.color : (mapDef.swatch ? mapDef.swatch[1] : '#64748b');
+      if (elArenaPillIcon) elArenaPillIcon.textContent = hasMut ? mutDef.icon : mapDef.icon;
+      if (elArenaPillText) {
+        elArenaPillText.textContent = hasMut ? `${mapDef.label} · ${mutDef.label}` : mapDef.label;
+      }
+      if (elArenaPill) {
+        elArenaPill.style.setProperty('--arena-accent', `${accent}88`);
+        elArenaPill.style.background = `${accent}1c`;
+        elArenaPill.title = hasMut ? `${mutDef.label} : ${mutDef.desc}` : mapDef.desc;
+      }
+      if (elCanvasShell) {
+        elCanvasShell.style.setProperty('--arena-accent', `${accent}66`);
+      }
     }
 
     const lp = engine.players.find((p) => p.id === engine.localPlayerId) || engine.players[0];
@@ -134,21 +155,22 @@ const HUD = (() => {
       if (elStRange) elStRange.textContent = engine.getEffectiveRange(lp);
       if (elStSpeed) elStSpeed.textContent = lp.speedLevel || 1;
 
+      // Équipement : n'affiche QUE ce qui est actif (zéro bruit "Non" !)
       if (elEquipStatus) {
-        const items = [];
+        const chips = [];
         const remCh = lp.remoteCharges || 0;
         const napCh = lp.napalmCharges || 0;
-        items.push(`<div class="equip-item ${lp.shield ? 'active' : ''}"><span>🛡️ Bouclier</span><strong>${lp.shield ? 'Actif' : 'Non'}</strong></div>`);
-        items.push(`<div class="equip-item ${remCh > 0 ? 'active' : ''}"><span>📡 Détonateur</span><strong>${remCh > 0 ? `×${remCh} (E/K)` : 'Non'}</strong></div>`);
-        items.push(`<div class="equip-item ${napCh > 0 ? 'active' : ''}"><span>🌋 Napalm</span><strong>${napCh > 0 ? `×${napCh}` : 'Non'}</strong></div>`);
+        if (lp.shield) chips.push(`<span class="dock-chip" title="Bouclier actif">🛡️</span>`);
+        if (remCh > 0) chips.push(`<span class="dock-chip remote" title="Détonateur (E / Shift)">📡 ×${remCh}</span>`);
+        if (napCh > 0) chips.push(`<span class="dock-chip napalm" title="Bombes Napalm">🌋 ×${napCh}</span>`);
         if (Array.isArray(lp.curses)) {
           for (const c of lp.curses) {
             const def = CURSE_DEFS[c.type];
             if (!def) continue;
-            items.push(`<div class="equip-item cursed"><span>${def.icon} ${escapeHtml(def.label)}</span><strong>${Math.ceil(c.timer)}s</strong></div>`);
+            chips.push(`<span class="dock-chip cursed" title="${escapeHtml(def.label)}">${def.icon} ${Math.ceil(c.timer)}s</span>`);
           }
         }
-        elEquipStatus.innerHTML = items.join('');
+        elEquipStatus.innerHTML = chips.join('');
       }
 
       let mobHtml = `

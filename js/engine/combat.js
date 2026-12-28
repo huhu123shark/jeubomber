@@ -219,7 +219,9 @@ const Combat = (() => {
     p.invulnTimer = BM.HIT_INVULN_DURATION || 1.1;
     sfx.playShield();
     eng.spawnBurst(p.x, p.y, '#38bdf8', burstCount);
-    eng.addFloatingText(p.x, p.y - 0.55, '🛡️ INVINCIBLE !', '#fde047');
+    if (p.id === eng.localPlayerId) {
+      eng.addFloatingText(p.x, p.y - 0.55, '🛡️ Sauvé !', '#fde047');
+    }
   }
 
   function updateFireTrails(eng, dt) {
@@ -344,28 +346,28 @@ const Combat = (() => {
 
     const killer = eng.players.find((pl) => pl.id === killerId);
     const vStat = eng.ensureStat(victim.id);
+    const vClean = String(victim.name || '').replace(/\s*\(Vous\)$/i, '').trim();
     if (killerId === victim.id) {
       vStat.selfKills++;
-      eng.addFloatingText(victim.x, victim.y - 0.55, 'AUTO-FRAG 💀', '#f87171');
-      eng.pushKillFeed(`💀 ${victim.name} s'est auto-explosé !`, '#f87171');
+      if (victim.id === eng.localPlayerId) eng.addFloatingText(victim.x, victim.y - 0.55, 'Auto-K.O.', '#f87171');
+      eng.pushKillFeed(`💀 ${vClean}`, '#f87171');
     } else if (killer) {
+      const kClean = String(killer.name || '').replace(/\s*\(Vous\)$/i, '').trim();
       eng.ensureStat(killer.id).kills++;
       if (!eng.firstBloodDone) {
         eng.firstBloodDone = true;
-        eng.pushKillFeed(`🩸 PREMIER SANG : ${killer.name} → ${victim.name}`, '#fbbf24');
+        eng.pushKillFeed(`🩸 ${kClean} → ${vClean}`, '#fbbf24');
       } else {
-        eng.pushKillFeed(`💥 ${killer.name} élimine ${victim.name}`, '#f8fafc');
+        eng.pushKillFeed(`💥 ${kClean} → ${vClean}`, '#f8fafc');
       }
       const rec = eng.multiKillMap.get(killer.id) || { count: 0, timer: 1.2 };
       rec.count++;
       rec.timer = 1.2;
       eng.multiKillMap.set(killer.id, rec);
       if (rec.count === 2) {
-        eng.showBanner('DOUBLE K.O. !', killer.name, 1.3);
-        eng.pushKillFeed(`🔥 DOUBLE K.O. par ${killer.name} !`, '#fb923c');
+        eng.showBanner('DOUBLE K.O.', kClean, 1.15);
       } else if (rec.count >= 3) {
-        eng.showBanner('MÉGA K.O. !', `${killer.name} (${rec.count}×)`, 1.5);
-        eng.pushKillFeed(`⚡ MÉGA K.O. (${rec.count}×) par ${killer.name} !`, '#facc15');
+        eng.showBanner(`MÉGA K.O. ×${rec.count}`, kClean, 1.3);
       }
 
       if (viaRevenge && killer.revenge && !eng.hurryTriggered) {
@@ -392,7 +394,6 @@ const Combat = (() => {
     sfx.playDeath();
     eng.triggerImpact(0.03, 0.12, 3.0);
     eng.spawnBurst(victim.x, victim.y, PLAYER_PALETTES[victim.colorIndex].body, 14);
-    eng.addFloatingText(victim.x, victim.y - 0.45, 'K.O.', '#fb7185');
     eng.emitEvent('player_killed', { victimId: victim.id, killerId });
 
     const aliveLeft = eng.players.filter((pl) => pl.alive).length;
@@ -416,32 +417,33 @@ const Combat = (() => {
     const def = ITEM_DEFS[type];
     if (!def) return;
     eng.ensureStat(p.id).itemsPicked++;
+    const isLocal = p.id === eng.localPlayerId;
 
     if (type === 'bomb_up') {
       p.maxBombs = Math.min(BM.MAX_BOMBS, p.maxBombs + 1);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, def.label, '#7dd3fc');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, '+1 💣', '#7dd3fc');
     } else if (type === 'range_up') {
       const mapMaxRange = Math.max(BM.MAX_RANGE, Math.max(eng.cols, eng.rows) - 2);
       p.fire = Math.min(mapMaxRange, p.fire + 1);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, def.label, '#fb923c');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, '+1 🔥', '#fb923c');
     } else if (type === 'speed_up') {
       p.speedLevel = Math.min(BM.MAX_SPEED, (p.speedLevel || 1) + 1);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, '👟 Vitesse +', '#4ade80');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, '+1 ⚡', '#4ade80');
     } else if (type === 'shield') {
       p.shield = true;
       sfx.playShield();
-      eng.addFloatingText(p.x, p.y - 0.55, '🛡️ Bouclier !', '#38bdf8');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, '🛡️ Bouclier', '#38bdf8');
     } else if (type === 'remote') {
       p.remoteCharges = Math.min(BM.MAX_REMOTE_CHARGES, (p.remoteCharges || 0) + BM.REMOTE_PICKUP_CHARGES);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, `📡 Détonateur ×${p.remoteCharges}`, '#a3e635');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, `📡 ×${p.remoteCharges}`, '#a3e635');
     } else if (type === 'napalm') {
       p.napalmCharges = Math.min(BM.MAX_NAPALM_CHARGES, (p.napalmCharges || 0) + BM.NAPALM_PICKUP_CHARGES);
       sfx.playPickup(true);
-      eng.addFloatingText(p.x, p.y - 0.55, `🌋 Napalm ×${p.napalmCharges}`, '#ff4d2e');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, `🌋 ×${p.napalmCharges}`, '#ff4d2e');
     } else if (type === 'skull') {
       // Privilégie une malédiction que le joueur n'a pas encore pour des cumuls fun !
       const activeSet = new Set((p.curses || []).map((c) => c.type));
@@ -451,7 +453,7 @@ const Combat = (() => {
       eng.addCurse(p, cKey, cKey === 'blind' ? 7.5 : 8.5);
       p.curseTransferCd = 0.6;
       sfx.playPickup(false);
-      eng.addFloatingText(p.x, p.y - 0.55, `${CURSE_DEFS[cKey].icon} ${CURSE_DEFS[cKey].label}`, '#d8b4fe');
+      if (isLocal) eng.addFloatingText(p.x, p.y - 0.55, `${CURSE_DEFS[cKey].icon} ${CURSE_DEFS[cKey].label}`, '#d8b4fe');
     }
     eng.emitEvent('powerup_pickup', { playerId: p.id, item: type });
   }
@@ -499,7 +501,7 @@ const Combat = (() => {
       progress: 0, itemType: pool[Math.floor(eng.rng() * pool.length)]
     });
     sfx.playPickup(true);
-    eng.pushKillFeed('📦 Largage mystère au centre !', '#fbbf24');
+    eng.pushKillFeed('📦 Largage au centre', '#fbbf24');
   }
 
   function triggerZoneCrumble(eng) {

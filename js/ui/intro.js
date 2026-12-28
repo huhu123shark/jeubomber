@@ -101,7 +101,7 @@ const MatchIntro = (() => {
     if (!el) return;
 
     const round = opts.round || engine.roundNumber || 1;
-    const totalMs = Math.max(2600, opts.durationMs || 5200);
+    const totalMs = Math.max(2400, opts.durationMs || 4200);
     const isMulti = !!engine.networkMode;
     startedAtMs = performance.now();
     const mapKey = opts.map || engine.effectiveMap || 'classic';
@@ -111,8 +111,6 @@ const MatchIntro = (() => {
     const randomPreset = opts.randomPreset !== undefined ? !!opts.randomPreset : (engine.config.preset === 'random');
     const randomMut = opts.randomMutator !== undefined ? !!opts.randomMutator : (engine.config.enableMutators !== false);
 
-    const cols = opts.cols || engine.cols;
-    const rows = opts.rows || engine.rows;
     const timeLimit = opts.timeLimit || engine.roundTimeLimit || engine.config.timeLimit || 120;
     const startBombs = opts.startBombs || engine.roundStartBombs || 1;
     const startRange = opts.startRange || engine.roundStartRange || 1;
@@ -121,22 +119,25 @@ const MatchIntro = (() => {
     finishCb = typeof opts.onComplete === 'function' ? opts.onComplete : null;
     active = true;
 
-    // En-tête manche + taille arène + skip hint
+    // En-tête épuré manche + skip hint
     document.getElementById('introRoundBadge').textContent = `MANCHE ${round}`;
     document.getElementById('introMetaLine').textContent =
-      `${engine.players.length} joueurs  •  Arène ${cols}×${rows}  •  Objectif ${engine.config.setsToWin} trophée${engine.config.setsToWin > 1 ? 's' : ''}`;
+      `${engine.players.length} joueurs · Premier à ${engine.config.setsToWin}`;
     const skipHint = document.getElementById('introSkipHint');
     if (skipHint) skipHint.classList.toggle('hidden', isMulti);
 
-    // Préparer la barre des règles détaillées
-    const chainLbl = engine.config.chainMode === 'off' ? 'Off' : (engine.config.chainMode === 'enemies' ? 'Ennemies' : 'Toutes');
+    // 3 puces essentielles (fini le mur de 6 boîtes de règles)
     const rules = [
-      { k: 'Départ', v: `💣 ${startBombs}  🔥 ${startRange}  ⚡ ${startSpeed}` },
-      { k: 'Chrono', v: fmtTime(timeLimit) },
-      { k: 'Chaînes', v: chainLbl },
-      { k: 'Fantôme', v: engine.config.enableRevenge ? 'ACTIF' : 'OFF', on: !!engine.config.enableRevenge },
-      { k: 'Malédictions', v: engine.config.enableSkulls ? 'ACTIF' : 'OFF', on: !!engine.config.enableSkulls },
-      { k: 'Spawns', v: engine.config.randomPositions ? 'ALÉATOIRES' : 'FIXES', on: !!engine.config.randomPositions }
+      { k: 'Départ', v: `💣 ${startBombs} · 🔥 ${startRange} · ⚡ ${startSpeed}`, on: true },
+      { k: 'Chrono', v: fmtTime(timeLimit), on: false },
+      {
+        k: 'Règles',
+        v: [
+          engine.config.enableRevenge ? '👻 Fantômes' : null,
+          engine.config.enableSkulls ? '💀 Malédictions' : null
+        ].filter(Boolean).join(' · ') || 'Pur arcade',
+        on: !!(engine.config.enableRevenge || engine.config.enableSkulls)
+      }
     ];
     const rulesEl = document.getElementById('introRulesStrip');
     if (rulesEl) {

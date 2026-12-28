@@ -502,12 +502,17 @@ const Menus = (() => {
   }
 
   function syncSoundButtons() {
-    ['btn-sound', 'btnHubSound'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.textContent = sfx.enabled ? 'Son' : 'Muet';
-      el.classList.toggle('active', sfx.enabled);
-    });
+    const topBtn = document.getElementById('btn-sound');
+    if (topBtn) {
+      topBtn.textContent = sfx.enabled ? '🔊' : '🔇';
+      topBtn.title = sfx.enabled ? 'Son activé' : 'Son coupé';
+      topBtn.classList.toggle('active', sfx.enabled);
+    }
+    const hubBtn = document.getElementById('btnHubSound');
+    if (hubBtn) {
+      hubBtn.textContent = sfx.enabled ? 'Son' : 'Muet';
+      hubBtn.classList.toggle('active', sfx.enabled);
+    }
   }
 
   function initBindings() {
@@ -711,7 +716,8 @@ const Menus = (() => {
     document.getElementById('btn-zoom').addEventListener('click', (e) => {
       const next = !Renderer.isZoomMode();
       Renderer.setZoomMode(next);
-      e.target.textContent = next ? 'Vue: Caméra' : 'Vue: Complète';
+      e.target.textContent = next ? '🎯' : '🔍';
+      e.target.title = next ? 'Vue : Caméra suivie' : 'Vue : Arène complète';
       e.target.classList.toggle('active', next);
     });
 

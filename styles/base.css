@@ -62,7 +62,8 @@ html, body {
 
 /* Quand le hub plein écran est ouvert, le canvas prend 100% du fond */
 body.in-menu #topbar,
-body.in-menu .sidebar,
+body.in-menu #hud-dock,
+body.in-menu #scoreboard-float,
 body.in-menu #mobile-hud,
 body.in-menu #touch-dock {
   display: none !important;
