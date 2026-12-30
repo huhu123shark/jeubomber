@@ -33,20 +33,29 @@ const HUD = (() => {
   let lastKillFeedSig = '';
   let lastArenaSig = '';
   let lastCdText = '';
+  let lastTimerTxt = '';
+  let lastAliveTxt = '';
+  let lastSbSig = '';
+  let lastEquipSig = '';
+  let lastMobStatsSig = '';
+  let lastBannerSig = '';
   let lastLocalState = 'alive'; // alive | ghost | dead
 
   function updateHUD(nowMs) {
     // Priorité à la bannière personnelle locale (Fantôme, Résurrection, Éliminé), sinon bannière globale de manche
-    if (engine.localBannerTimer > 0) {
-      elBanner.classList.add('visible');
-      elBannerMain.textContent = engine.localBannerText;
-      elBannerSub.textContent = engine.localBannerSub;
-    } else if (engine.bannerTimer > 0) {
-      elBanner.classList.add('visible');
-      elBannerMain.textContent = engine.bannerText;
-      elBannerSub.textContent = engine.bannerSub;
-    } else {
-      elBanner.classList.remove('visible');
+    let bSig = '';
+    if (engine.localBannerTimer > 0) bSig = `L|${engine.localBannerText}|${engine.localBannerSub}`;
+    else if (engine.bannerTimer > 0) bSig = `G|${engine.bannerText}|${engine.bannerSub}`;
+
+    if (bSig !== lastBannerSig) {
+      lastBannerSig = bSig;
+      if (bSig) {
+        elBanner.classList.add('visible');
+        elBannerMain.textContent = engine.localBannerTimer > 0 ? engine.localBannerText : engine.bannerText;
+        elBannerSub.textContent = engine.localBannerTimer > 0 ? engine.localBannerSub : engine.bannerSub;
+      } else {
+        elBanner.classList.remove('visible');
+      }
     }
 
     // Punch animation sur les chiffres du compte à rebours
@@ -63,19 +72,23 @@ const HUD = (() => {
       lastCdText = '';
     }
 
-    if (nowMs - lastHudUpdate < 100) return;
+    if (nowMs - lastHudUpdate < 110) return;
     lastHudUpdate = nowMs;
 
     const sec = Math.ceil(engine.timeRemaining);
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
     const ss = String(sec % 60).padStart(2, '0');
-    elTimer.textContent = `${mm}:${ss}`;
+    const timerTxt = `${mm}:${ss}`;
+    if (timerTxt !== lastTimerTxt) {
+      lastTimerTxt = timerTxt;
+      elTimer.textContent = timerTxt;
+    }
     const isHurry = engine.hurryTriggered && engine.phase === 'playing';
     const isHurryWarn = !engine.hurryTriggered && engine.phase === 'playing' && engine.timeRemaining <= engine.getHurryThreshold() + 5;
     elTimer.classList.toggle('hurry', isHurry);
     elTimer.classList.toggle('hurry-warn', isHurryWarn);
 
-    // Killfeed overlay : ne reconstruit que si un message a été ajouté/retiré (animations fluides !)
+    // Killfeed overlay : ne reconstruit que si un message a été ajouté/retiré
     if (elKillFeed) {
       const kfSig = engine.killFeed.map((kf) => kf.id).join(',');
       if (kfSig !== lastKillFeedSig) {
@@ -84,51 +97,64 @@ const HUD = (() => {
           `<div class="kf-item" data-kfid="${kf.id}" style="color:${kf.color};">${escapeHtml(kf.text)}</div>`
         ).join('');
       }
-      engine.killFeed.forEach((kf) => {
-        const node = elKillFeed.querySelector(`[data-kfid="${kf.id}"]`);
-        if (node) node.style.opacity = Math.min(1, kf.timer / 0.6).toFixed(2);
-      });
+      if (engine.killFeed.length > 0) {
+        for (const kf of engine.killFeed) {
+          const node = elKillFeed.querySelector(`[data-kfid="${kf.id}"]`);
+          if (node) node.style.opacity = Math.min(1, kf.timer / 0.6).toFixed(2);
+        }
+      }
     }
 
-    // Compteur en vie + Classement compact flottant (limité proprement si >8 joueurs)
+    // Compteur en vie + Classement compact flottant (diff-caché : 0 écriture DOM inutile !)
     const aliveTotal = engine.players.filter((p) => p.alive).length;
-    if (elAliveCount) elAliveCount.textContent = `${aliveTotal}/${engine.players.length}`;
-
-    let displayPlayers = engine.players;
-    if (displayPlayers.length > 8) {
-      const sorted = [...displayPlayers].sort((a, b) => {
-        if (a.id === engine.localPlayerId) return -1;
-        if (b.id === engine.localPlayerId) return 1;
-        const scDiff = (engine.scores[b.slot] || 0) - (engine.scores[a.slot] || 0);
-        if (scDiff !== 0) return scDiff;
-        return (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
-      });
-      displayPlayers = sorted.slice(0, 6);
+    const aliveTxt = `${aliveTotal}/${engine.players.length}`;
+    if (elAliveCount && aliveTxt !== lastAliveTxt) {
+      lastAliveTxt = aliveTxt;
+      elAliveCount.textContent = aliveTxt;
     }
 
-    let sbHtml = '';
-    let mobScoreHtml = '';
-    for (const p of displayPlayers) {
-      const pal = PLAYER_PALETTES[p.colorIndex % PLAYER_PALETTES.length];
-      const cls = ['player-row'];
-      if (p.id === engine.localPlayerId) cls.push('local');
-      if (p.revenge) cls.push('revenge');
-      else if (p.disconnected || !p.alive) cls.push('dead');
-      const statusTxt = p.disconnected ? '✕' : (p.revenge ? '👻' : '');
-      const cleanName = String(p.name || '').replace(/\s*\(Vous\)$/i, '').trim();
-      sbHtml += `
-        <div class="${cls.join(' ')}">
-          <div class="player-left">
-            <span class="color-dot" style="background:${pal.body};"></span>
-            <span class="player-name">${escapeHtml(cleanName)}</span>
-            ${statusTxt ? `<span class="player-tag">${statusTxt}</span>` : ''}
-          </div>
-          <span class="trophies">${engine.scores[p.slot] || 0}/${engine.config.setsToWin}</span>
-        </div>`;
-      mobScoreHtml += `<span class="mhud-pill" style="border-left:3px solid ${pal.body};">${engine.scores[p.slot] || 0}</span>`;
+    const sbSig = engine.players.map((p) =>
+      `${p.id}:${p.name}:${p.alive ? 1 : 0}:${p.revenge ? 1 : 0}:${p.disconnected ? 1 : 0}:${engine.scores[p.slot] || 0}`
+    ).join('|') + `:${engine.config.setsToWin}:${engine.localPlayerId}`;
+
+    if (sbSig !== lastSbSig) {
+      lastSbSig = sbSig;
+      let displayPlayers = engine.players;
+      if (displayPlayers.length > 8) {
+        const sorted = [...displayPlayers].sort((a, b) => {
+          if (a.id === engine.localPlayerId) return -1;
+          if (b.id === engine.localPlayerId) return 1;
+          const scDiff = (engine.scores[b.slot] || 0) - (engine.scores[a.slot] || 0);
+          if (scDiff !== 0) return scDiff;
+          return (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
+        });
+        displayPlayers = sorted.slice(0, 6);
+      }
+
+      let sbHtml = '';
+      let mobScoreHtml = '';
+      for (const p of displayPlayers) {
+        const pal = PLAYER_PALETTES[p.colorIndex % PLAYER_PALETTES.length];
+        const cls = ['player-row'];
+        if (p.id === engine.localPlayerId) cls.push('local');
+        if (p.revenge) cls.push('revenge');
+        else if (p.disconnected || !p.alive) cls.push('dead');
+        const statusTxt = p.disconnected ? '✕' : (p.revenge ? '👻' : '');
+        const cleanName = String(p.name || '').replace(/\s*\(Vous\)$/i, '').trim();
+        sbHtml += `
+          <div class="${cls.join(' ')}">
+            <div class="player-left">
+              <span class="color-dot" style="background:${pal.body};"></span>
+              <span class="player-name">${escapeHtml(cleanName)}</span>
+              ${statusTxt ? `<span class="player-tag">${statusTxt}</span>` : ''}
+            </div>
+            <span class="trophies">${engine.scores[p.slot] || 0}/${engine.config.setsToWin}</span>
+          </div>`;
+        mobScoreHtml += `<span class="mhud-pill" style="border-left:3px solid ${pal.body};">${engine.scores[p.slot] || 0}</span>`;
+      }
+      if (elScoreboard) elScoreboard.innerHTML = sbHtml;
+      if (elMobScores) elMobScores.innerHTML = mobScoreHtml;
     }
-    if (elScoreboard) elScoreboard.innerHTML = sbHtml;
-    if (elMobScores) elMobScores.innerHTML = mobScoreHtml;
 
     // Pill compacte Carte / Mutateur + accent visuel du cadre d'arène
     const effMap = engine.effectiveMap || engine.config.mapType || 'classic';
@@ -157,43 +183,52 @@ const HUD = (() => {
     // Ne JAMAIS retomber sur engine.players[0] (l'hôte) en multijoueur !
     const lp = engine.players.find((p) => p.id === engine.localPlayerId) || (!engine.networkMode ? engine.players[0] : null);
     if (lp) {
-      if (elStBombs) elStBombs.textContent = lp.maxBombs;
-      if (elStRange) elStRange.textContent = engine.getEffectiveRange(lp);
-      if (elStSpeed) elStSpeed.textContent = lp.speedLevel || 1;
+      const effRange = engine.getEffectiveRange(lp);
+      const remCh = lp.remoteCharges || 0;
+      const napCh = lp.napalmCharges || 0;
+      const curseSig = Array.isArray(lp.curses) ? lp.curses.map((c) => `${c.type}:${Math.ceil(c.timer)}`).join(',') : '';
+      const equipSig = `${lp.maxBombs}|${effRange}|${lp.speedLevel || 1}|${lp.shield ? 1 : 0}|${remCh}|${napCh}|${curseSig}`;
 
-      // Équipement : n'affiche QUE ce qui est actif (zéro bruit "Non" !)
-      if (elEquipStatus) {
-        const chips = [];
-        const remCh = lp.remoteCharges || 0;
-        const napCh = lp.napalmCharges || 0;
-        if (lp.shield) chips.push(`<span class="dock-chip" title="Bouclier actif">🛡️</span>`);
-        if (remCh > 0) chips.push(`<span class="dock-chip remote" title="Détonateur (E / Shift)">📡 ×${remCh}</span>`);
-        if (napCh > 0) chips.push(`<span class="dock-chip napalm" title="Bombes Napalm">🌋 ×${napCh}</span>`);
-        if (Array.isArray(lp.curses)) {
-          for (const c of lp.curses) {
-            const def = CURSE_DEFS[c.type];
-            if (!def) continue;
-            chips.push(`<span class="dock-chip cursed" title="${escapeHtml(def.label)}">${def.icon} ${Math.ceil(c.timer)}s</span>`);
+      if (equipSig !== lastEquipSig) {
+        lastEquipSig = equipSig;
+        if (elStBombs) elStBombs.textContent = lp.maxBombs;
+        if (elStRange) elStRange.textContent = effRange;
+        if (elStSpeed) elStSpeed.textContent = lp.speedLevel || 1;
+
+        if (elEquipStatus) {
+          const chips = [];
+          if (lp.shield) chips.push(`<span class="dock-chip" title="Bouclier actif">🛡️</span>`);
+          if (remCh > 0) chips.push(`<span class="dock-chip remote" title="Détonateur (E / Shift)">📡 ×${remCh}</span>`);
+          if (napCh > 0) chips.push(`<span class="dock-chip napalm" title="Bombes Napalm">🌋 ×${napCh}</span>`);
+          if (Array.isArray(lp.curses)) {
+            for (const c of lp.curses) {
+              const def = CURSE_DEFS[c.type];
+              if (!def) continue;
+              chips.push(`<span class="dock-chip cursed" title="${escapeHtml(def.label)}">${def.icon} ${Math.ceil(c.timer)}s</span>`);
+            }
           }
+          elEquipStatus.innerHTML = chips.join('');
         }
-        elEquipStatus.innerHTML = chips.join('');
-      }
 
-      let mobHtml = `
-        <span class="mhud-pill">💣 ${lp.maxBombs}</span>
-        <span class="mhud-pill">🔥 ${engine.getEffectiveRange(lp)}</span>
-        <span class="mhud-pill">⚡ ${lp.speedLevel || 1}</span>
-      `;
-      if (lp.shield) mobHtml += `<span class="mhud-pill active">🛡️</span>`;
-      if ((lp.remoteCharges || 0) > 0) mobHtml += `<span class="mhud-pill active">📡×${lp.remoteCharges}</span>`;
-      if ((lp.napalmCharges || 0) > 0) mobHtml += `<span class="mhud-pill active">🌋×${lp.napalmCharges}</span>`;
-      if (Array.isArray(lp.curses)) {
-        for (const c of lp.curses) {
-          const def = CURSE_DEFS[c.type];
-          if (def) mobHtml += `<span class="mhud-pill curse">${def.icon} ${Math.ceil(c.timer)}s</span>`;
+        if (elMobStats && equipSig !== lastMobStatsSig) {
+          lastMobStatsSig = equipSig;
+          let mobHtml = `
+            <span class="mhud-pill">💣 ${lp.maxBombs}</span>
+            <span class="mhud-pill">🔥 ${effRange}</span>
+            <span class="mhud-pill">⚡ ${lp.speedLevel || 1}</span>
+          `;
+          if (lp.shield) mobHtml += `<span class="mhud-pill active">🛡️</span>`;
+          if (remCh > 0) mobHtml += `<span class="mhud-pill active">📡×${remCh}</span>`;
+          if (napCh > 0) mobHtml += `<span class="mhud-pill active">🌋×${napCh}</span>`;
+          if (Array.isArray(lp.curses)) {
+            for (const c of lp.curses) {
+              const def = CURSE_DEFS[c.type];
+              if (def) mobHtml += `<span class="mhud-pill curse">${def.icon} ${Math.ceil(c.timer)}s</span>`;
+            }
+          }
+          elMobStats.innerHTML = mobHtml;
         }
       }
-      elMobStats.innerHTML = mobHtml;
 
       // Transition locale Vivant ↔ Fantôme Vengeur ↔ Éliminé (strictement locale, uniquement en phase playing)
       if (engine.phase !== 'playing') {

@@ -1,7 +1,7 @@
 'use strict';
 
 // =========================================================================
-// EFFETS VISUELS MODERNES & ÉPURÉS (DÉDUPLIQUÉS, FLUIDES, AMBIANCE ARÈNE)
+// EFFETS VISUELS MODERNES & ULTRA-FLUIDES (ZÉRO ALLOCATION GRADIENT EN BOUCLE)
 // =========================================================================
 
 const RenderEffects = (() => {
@@ -17,24 +17,27 @@ const RenderEffects = (() => {
   }
 
   function drawScorches(ctx, T, isVisTileFn = null) {
+    if (engine.scorches.length === 0) return;
     for (const sc of engine.scorches) {
       if (engine.grid[sc.ty] && engine.grid[sc.ty][sc.tx] !== TILE_EMPTY) continue;
       if (isVisTileFn && !isVisTileFn(sc.tx, sc.ty)) continue;
       const alpha = Math.min(0.20, (sc.life / sc.maxLife) * 0.22);
       const cx = (sc.tx + 0.5) * T;
       const cy = (sc.ty + 0.52) * T;
-      const grad = ctx.createRadialGradient(cx, cy, T * 0.05, cx, cy, T * 0.42);
-      grad.addColorStop(0, `rgba(2, 6, 23, ${(alpha * 1.15).toFixed(2)})`);
-      grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = `rgba(2, 6, 23, ${(alpha * 0.6).toFixed(2)})`;
       ctx.beginPath();
-      ctx.arc(cx, cy, T * 0.42, 0, Math.PI * 2);
+      ctx.arc(cx, cy, T * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(2, 6, 23, ${(alpha * 0.75).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, T * 0.2, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
   // Déduplique les cases menacées entre toutes les bombes (masquées dans la smoke)
   function drawBombRangeHints(ctx, T, tSec, isObscuredFn = null) {
+    if (engine.bombs.length === 0) return;
     const dangerMap = new Map();
     for (const b of engine.bombs) {
       if (isObscuredFn && isObscuredFn(b.x, b.y)) continue;
@@ -46,7 +49,7 @@ const RenderEffects = (() => {
       const urgency = b.isRemote ? 0.14 : Math.min(1, (0.72 - b.fuse) / 0.72);
       const addCell = (tx, ty) => {
         if (isObscuredFn && isObscuredFn(tx + 0.5, ty + 0.5)) return;
-        const key = `${tx},${ty}`;
+        const key = ty * engine.cols + tx;
         const prev = dangerMap.get(key);
         if (!prev || urgency > prev.urgency) {
           dangerMap.set(key, { x: tx, y: ty, urgency, isRevenge: !!b.isRevenge, isRemote: !!b.isRemote, isNapalm: !!b.isNapalm });
@@ -68,11 +71,13 @@ const RenderEffects = (() => {
 
     if (dangerMap.size === 0) return;
     const pulse = 0.85 + 0.15 * Math.sin(tSec * 14);
+    const pad = Math.max(2, T * 0.09);
+    const w = T - pad * 2;
+    const rad = Math.max(3, T * 0.2);
+    ctx.lineWidth = 1;
     for (const cell of dangerMap.values()) {
       const px = cell.x * T;
       const py = cell.y * T;
-      const pad = Math.max(2, T * 0.09);
-      const w = T - pad * 2;
       if (cell.isRemote) {
         ctx.fillStyle = 'rgba(163, 230, 53, 0.11)';
         ctx.strokeStyle = 'rgba(163, 230, 53, 0.34)';
@@ -89,16 +94,17 @@ const RenderEffects = (() => {
         ctx.fillStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
         ctx.strokeStyle = `rgba(251, 113, 133, ${(a + 0.14).toFixed(2)})`;
       }
-      ctx.lineWidth = 1;
-      roundRectPath(ctx, px + pad, py + pad, w, w, Math.max(3, T * 0.2));
+      roundRectPath(ctx, px + pad, py + pad, w, w, rad);
       ctx.fill();
       ctx.stroke();
     }
   }
 
-  // Traînées de feu Napalm (mortelles jusqu'aux 0.45 dernières secondes, hitbox 0.40 alignée)
+  // Traînées de feu Napalm (sans allocation de gradient -> ultra rapide sur mobile)
   function drawFireTrails(ctx, T, tSec, isVisTileFn = null) {
     if (!engine.fireTrails || engine.fireTrails.length === 0) return;
+    const pad = T * 0.1;
+    const boxW = T - pad * 2;
     for (const tr of engine.fireTrails) {
       if (isVisTileFn && !isVisTileFn(tr.tx, tr.ty)) continue;
       const cx = (tr.tx + 0.5) * T;
@@ -109,22 +115,15 @@ const RenderEffects = (() => {
       const fade = lethal ? 1 : Math.max(0, tr.timer / 0.45);
       const flick = 0.86 + 0.14 * Math.sin(tSec * 16 + tr.tx * 2.1 + tr.ty * 3.7);
 
-      ctx.save();
-      ctx.globalAlpha = fade * 0.92;
-
-      // Halo thermique doux
-      const glow = ctx.createRadialGradient(cx, cy, T * 0.08, cx, cy, T * 0.46);
-      glow.addColorStop(0, 'rgba(255, 90, 31, 0.55)');
-      glow.addColorStop(1, 'rgba(220, 38, 38, 0)');
-      ctx.fillStyle = glow;
+      ctx.globalAlpha = fade * 0.28;
+      ctx.fillStyle = '#ff5a1f';
       ctx.beginPath();
       ctx.arc(cx, cy, T * 0.46, 0, Math.PI * 2);
       ctx.fill();
 
-      // Lit de braises aligné sur pad = 0.10 (rayon exact 0.40)
-      const pad = T * 0.1;
+      ctx.globalAlpha = fade * 0.92;
       ctx.fillStyle = '#991b1b';
-      roundRectPath(ctx, px + pad, py + pad, T - pad * 2, T - pad * 2, T * 0.28);
+      roundRectPath(ctx, px + pad, py + pad, boxW, boxW, T * 0.28);
       ctx.fill();
 
       ctx.fillStyle = '#f97316';
@@ -139,8 +138,8 @@ const RenderEffects = (() => {
         ctx.arc(cx + Math.sin(tSec * 11 + tr.tx) * T * 0.06, cy + Math.cos(tSec * 13 + tr.ty) * T * 0.06, r, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
   }
 
   // Zones de Smoke temporaires : opaques vues de l'extérieur, translucides quand tu es dedans
@@ -173,21 +172,22 @@ const RenderEffects = (() => {
         ctx.stroke();
         ctx.setLineDash([]);
       } else {
-        ctx.globalAlpha = env * 0.94;
-        const grad = ctx.createRadialGradient(cx, cy, r * 0.22, cx, cy, r * 1.04);
-        grad.addColorStop(0, '#363f54');
-        grad.addColorStop(0.74, '#262d3d');
-        grad.addColorStop(1, 'rgba(26, 32, 46, 0.72)');
-        ctx.fillStyle = grad;
+        ctx.globalAlpha = env * 0.92;
+        ctx.fillStyle = '#283042';
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
 
+        ctx.fillStyle = '#343e54';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+
         ctx.fillStyle = 'rgba(148, 163, 184, 0.2)';
-        for (let k = 0; k < 6; k++) {
-          const ang = (k / 6) * Math.PI * 2 + tSec * 0.28 + z.id;
-          const px = cx + Math.cos(ang) * r * 0.6;
-          const py = cy + Math.sin(ang) * r * 0.6;
+        for (let k = 0; k < 5; k++) {
+          const ang = (k / 5) * Math.PI * 2 + tSec * 0.28 + z.id;
+          const px = cx + Math.cos(ang) * r * 0.58;
+          const py = cy + Math.sin(ang) * r * 0.58;
           ctx.beginPath();
           ctx.arc(px, py, r * 0.34, 0, Math.PI * 2);
           ctx.fill();
@@ -223,14 +223,15 @@ const RenderEffects = (() => {
     ctx.ellipse(cx, cyGround + T * 0.1, T * (0.16 + 0.14 * prog), T * 0.075, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const grad = ctx.createLinearGradient(cx, by - boxSize / 2, cx, by + boxSize / 2);
-    grad.addColorStop(0, '#fde047');
-    grad.addColorStop(1, '#d97706');
-    ctx.fillStyle = grad;
+    ctx.fillStyle = '#f59e0b';
     roundRectPath(ctx, cx - boxSize / 2, by - boxSize / 2, boxSize, boxSize, T * 0.16);
+    ctx.fill();
+    ctx.fillStyle = '#fde047';
+    roundRectPath(ctx, cx - boxSize / 2 + 1.5, by - boxSize / 2 + 1.5, boxSize - 3, boxSize * 0.38, T * 0.12);
     ctx.fill();
     ctx.strokeStyle = '#fef9c3';
     ctx.lineWidth = 1.4;
+    roundRectPath(ctx, cx - boxSize / 2, by - boxSize / 2, boxSize, boxSize, T * 0.16);
     ctx.stroke();
 
     ctx.fillStyle = '#451a03';
@@ -247,7 +248,7 @@ const RenderEffects = (() => {
     }
   }
 
-  // Bombe Fantôme en chute libre avec télégraphe lisible
+  // Bombe Fantôme en chute libre
   function drawThrownBomb(ctx, tb, T) {
     const p = Math.max(0, Math.min(1, tb.progress));
     const tx = (tb.tx + 0.5) * T;
@@ -280,57 +281,62 @@ const RenderEffects = (() => {
     }
 
     const dropY = ty - (1 - p * p) * T * 2.7;
-    const orbG = ctx.createRadialGradient(tx - T * 0.07, dropY - T * 0.07, T * 0.03, tx, dropY, T * 0.24);
-    orbG.addColorStop(0, '#e0f2fe');
-    orbG.addColorStop(0.5, '#38bdf8');
-    orbG.addColorStop(1, '#0369a1');
-    ctx.fillStyle = orbG;
+    ctx.fillStyle = '#0ea5e9';
     ctx.beginPath();
     ctx.arc(tx, dropY, T * 0.23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath();
+    ctx.arc(tx - T * 0.06, dropY - T * 0.06, T * 0.08, 0, Math.PI * 2);
     ctx.fill();
   }
 
   function drawParticlesAndText(ctx, T, isVisPosFn = null) {
-    for (const pt of engine.particles) {
-      if (isVisPosFn && !isVisPosFn(pt.x, pt.y)) continue;
-      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife) * 0.85;
-      ctx.fillStyle = pt.color;
-      const r = Math.max(1.4, pt.size * T * 0.52);
-      ctx.beginPath();
-      ctx.arc(pt.x * T, pt.y * T, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    for (const c of engine.confetti) {
-      if (isVisPosFn && !isVisPosFn(c.x, c.y)) continue;
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, Math.min(1, c.life / 0.5));
-      ctx.translate(c.x * T, c.y * T);
-      ctx.rotate(c.rot);
-      ctx.fillStyle = c.color;
-      ctx.fillRect(-T * 0.1, -T * 0.045, T * 0.2, T * 0.09);
-      ctx.restore();
+    if (engine.particles.length > 0) {
+      for (const pt of engine.particles) {
+        if (isVisPosFn && !isVisPosFn(pt.x, pt.y)) continue;
+        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife) * 0.85;
+        ctx.fillStyle = pt.color;
+        const r = Math.max(1.4, pt.size * T * 0.52);
+        ctx.beginPath();
+        ctx.arc(pt.x * T, pt.y * T, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const fontSize = Math.max(9, Math.min(13, Math.floor(T * 0.30)));
-    ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
-    for (const ft of engine.floatingTexts) {
-      if (isVisPosFn && !isVisPosFn(ft.x, ft.y)) continue;
-      const alpha = Math.min(1, ft.life / 0.3);
-      ctx.globalAlpha = alpha;
-      const fx = ft.x * T;
-      const fy = ft.y * T;
+    if (engine.confetti.length > 0) {
+      for (const c of engine.confetti) {
+        if (isVisPosFn && !isVisPosFn(c.x, c.y)) continue;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, c.life / 0.5));
+        ctx.translate(c.x * T, c.y * T);
+        ctx.rotate(c.rot);
+        ctx.fillStyle = c.color;
+        ctx.fillRect(-T * 0.1, -T * 0.045, T * 0.2, T * 0.09);
+        ctx.restore();
+      }
+    }
+
+    if (engine.floatingTexts.length > 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const fontSize = Math.max(9, Math.min(13, Math.floor(T * 0.30)));
+      ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
       ctx.lineWidth = 2.8;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(2, 6, 23, 0.8)';
-      ctx.strokeText(ft.text, fx, fy);
-      ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, fx, fy);
+      for (const ft of engine.floatingTexts) {
+        if (isVisPosFn && !isVisPosFn(ft.x, ft.y)) continue;
+        ctx.globalAlpha = Math.min(1, ft.life / 0.3);
+        const fx = ft.x * T;
+        const fy = ft.y * T;
+        ctx.strokeText(ft.text, fx, fy);
+        ctx.fillStyle = ft.color;
+        ctx.fillText(ft.text, fx, fy);
+      }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
   }
 
   return {

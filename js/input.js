@@ -1,7 +1,7 @@
 'use strict';
 
 // =========================================================================
-// CONTRÔLEUR D'ENTRÉES (CLAVIER + JOYSTICK ANALOGIQUE + DÉTONATEUR + ÉMOTES)
+// CONTRÔLEUR D'ENTRÉES PRO MOBILE — JOYSTICK FLOTTANT DYNAMIQUE + MULTI-TOUCH
 // =========================================================================
 
 const InputController = (() => {
@@ -49,11 +49,22 @@ const InputController = (() => {
 
   window.addEventListener('keyup', (e) => { inputState.keys.delete(e.code); });
 
-  window.addEventListener('blur', () => {
-    inputState.keys.clear();
+  function resetAllTouch() {
     inputState.touchDx = 0;
     inputState.touchDy = 0;
-    inputState.touchBtns = { A: false, B: false };
+    inputState.touchBtns.A = false;
+    inputState.touchBtns.B = false;
+  }
+
+  window.addEventListener('blur', () => {
+    inputState.keys.clear();
+    resetAllTouch();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      inputState.keys.clear();
+      resetAllTouch();
+    }
   });
 
   function readLocalInput() {
@@ -82,62 +93,86 @@ const InputController = (() => {
     const padZone = document.getElementById('pad-zone');
     const joyBase = document.getElementById('joystick-base');
     const padKnob = document.getElementById('pad-knob');
+
     let padPointerId = null;
     let padOriginX = 0;
     let padOriginY = 0;
-    const maxRadius = 46;
-    const deadzone = 7;
+    let zoneRect = null;
+    const maxRadius = 44;
+    const deadzone = 6;
+    const fullSpeedDist = 26; // Atteint 100% de vitesse tôt pour des virages hyper réactifs en couloir !
 
     function resetJoystickVisual() {
       joyBase.classList.remove('active');
-      padKnob.style.transform = 'translate(-50%, -50%)';
+      joyBase.style.left = '';
+      joyBase.style.top = '';
+      padKnob.style.transform = 'translate3d(-50%, -50%, 0)';
     }
 
-    function updateFixedOrigin() {
-      const baseRect = joyBase.getBoundingClientRect();
-      padOriginX = baseRect.left + baseRect.width * 0.5;
-      padOriginY = baseRect.top + baseRect.height * 0.5;
+    function placeDynamicOrigin(clientX, clientY) {
+      zoneRect = padZone.getBoundingClientRect();
+      const halfBase = 56;
+      const localX = Math.max(halfBase, Math.min(zoneRect.width - halfBase, clientX - zoneRect.left));
+      const localY = Math.max(halfBase, Math.min(zoneRect.height - halfBase, clientY - zoneRect.top));
+      padOriginX = zoneRect.left + localX;
+      padOriginY = zoneRect.top + localY;
+      joyBase.style.left = `${localX.toFixed(1)}px`;
+      joyBase.style.top = `${localY.toFixed(1)}px`;
+      joyBase.classList.add('active');
     }
 
-    function handlePadPointer(clientX, clientY, isStart = false) {
-      if (isStart) {
-        // Joystick ANCRÉ : ne dérive jamais pendant le déplacement du pouce !
-        updateFixedOrigin();
-        joyBase.classList.add('active');
-      }
-
+    function handlePadMove(clientX, clientY) {
       const rx = clientX - padOriginX;
       const ry = clientY - padOriginY;
       const dist = Math.hypot(rx, ry);
+
       if (dist < deadzone) {
         inputState.touchDx = 0;
         inputState.touchDy = 0;
-        padKnob.style.transform = 'translate(-50%, -50%)';
+        padKnob.style.transform = 'translate3d(-50%, -50%, 0)';
         return;
       }
 
-      const nr = Math.min(maxRadius, dist);
-      const nx = rx / dist;
-      const ny = ry / dist;
-      padKnob.style.transform = `translate(calc(-50% + ${(nx * nr).toFixed(1)}px), calc(-50% + ${(ny * nr).toFixed(1)}px))`;
+      let nx = rx / dist;
+      let ny = ry / dist;
 
-      const mag = Math.min(1, (dist - deadzone) / (maxRadius - deadzone));
-      inputState.touchDx = +(nx * mag).toFixed(3);
-      inputState.touchDy = +(ny * mag).toFixed(3);
-      inputState.touchLastAxis = Math.abs(nx) >= Math.abs(ny) ? 'x' : 'y';
+      // Aide subtile aux couloirs (snap cardinal doux dans un cône de ±18° autour des 4 axes)
+      const ax = Math.abs(nx);
+      const ay = Math.abs(ny);
+      if (ax > 0.94) { ny = 0; nx = nx < 0 ? -1 : 1; }
+      else if (ay > 0.94) { nx = 0; ny = ny < 0 ? -1 : 1; }
+
+      const visualR = Math.min(maxRadius, dist);
+      const kx = (rx / dist) * visualR;
+      const ky = (ry / dist) * visualR;
+      padKnob.style.transform = `translate3d(calc(-50% + ${kx.toFixed(1)}px), calc(-50% + ${ky.toFixed(1)}px), 0)`;
+
+      // Courbe de réponse nerveuse : pleine vitesse dès ~60% de course du pouce
+      const mag = Math.min(1, (dist - deadzone) / (fullSpeedDist - deadzone));
+      inputState.touchDx = +(nx * mag).toFixed(2);
+      inputState.touchDy = +(ny * mag).toFixed(2);
+      inputState.touchLastAxis = ax >= ay ? 'x' : 'y';
     }
 
     padZone.addEventListener('pointerdown', (e) => {
-      sfx.unlock(); e.preventDefault();
+      if (padPointerId !== null) return;
+      sfx.unlock();
+      e.preventDefault();
       padPointerId = e.pointerId;
-      padZone.setPointerCapture(e.pointerId);
-      handlePadPointer(e.clientX, e.clientY, true);
-    });
+      try { padZone.setPointerCapture(e.pointerId); } catch (_) {}
+      // Joystick flottant : se centre instantanément sous le pouce -> zéro à-coup involontaire !
+      placeDynamicOrigin(e.clientX, e.clientY);
+      padKnob.style.transform = 'translate3d(-50%, -50%, 0)';
+      inputState.touchDx = 0;
+      inputState.touchDy = 0;
+    }, { passive: false });
+
     padZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== padPointerId) return;
       e.preventDefault();
-      handlePadPointer(e.clientX, e.clientY, false);
-    });
+      handlePadMove(e.clientX, e.clientY);
+    }, { passive: false });
+
     const releasePad = (e) => {
       if (e.pointerId !== padPointerId) return;
       padPointerId = null;
@@ -147,18 +182,21 @@ const InputController = (() => {
     };
     padZone.addEventListener('pointerup', releasePad);
     padZone.addEventListener('pointercancel', releasePad);
+    padZone.addEventListener('lostpointercapture', releasePad);
 
     const btnPointers = new Map();
     document.querySelectorAll('.pad-btn').forEach((btn) => {
       const key = btn.dataset.btn;
       btn.addEventListener('pointerdown', (e) => {
-        sfx.unlock(); e.preventDefault();
-        btn.setPointerCapture(e.pointerId);
+        sfx.unlock();
+        e.preventDefault();
+        try { btn.setPointerCapture(e.pointerId); } catch (_) {}
         btnPointers.set(e.pointerId, { btn, key });
         inputState.touchBtns[key] = true;
         btn.classList.add('pressed');
-        if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
-      });
+        if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
+      }, { passive: false });
+
       const endBtn = (e) => {
         const rec = btnPointers.get(e.pointerId);
         if (!rec) return;
@@ -168,9 +206,12 @@ const InputController = (() => {
       };
       btn.addEventListener('pointerup', endBtn);
       btn.addEventListener('pointercancel', endBtn);
+      btn.addEventListener('lostpointercapture', endBtn);
     });
 
-    if (('ontouchstart' in window) || (navigator.maxTouchPoints > 0)) {
+    // Détection tactile fiable (iOS, Android, tablettes)
+    const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia('(pointer: coarse)').matches;
+    if (isTouch) {
       document.body.classList.add('touch-active');
       const toggle = document.getElementById('btn-touch-toggle');
       if (toggle) toggle.classList.add('active');

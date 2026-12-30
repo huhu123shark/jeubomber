@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e16">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>JeuBomber — Arènes XXL & Modes Aléatoires</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230c0e14'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-size='36'%3E%F0%9F%92%A5%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles/base.css">
@@ -53,7 +57,7 @@
 
         <div id="ghostHudBar" class="ghost-hud-bar hidden">
           <span class="ghb-icon">👻</span>
-          <span class="ghb-text"><strong>FANTÔME</strong> · <kbd>Espace</kbd> Frappe</span>
+          <span class="ghb-text"><strong>FANTÔME</strong><span class="kb-hint"> · <kbd>Espace</kbd> Frappe</span></span>
           <span id="ghostHudCd" class="ghb-cd">PRÊT</span>
         </div>
 
@@ -159,7 +163,8 @@
   </div>
 
   <div class="hub-footer">
-    <span><strong>Flèches / ZQSD</strong> bouger &nbsp;·&nbsp; <strong>Espace</strong> bombe / frappe fantôme &nbsp;·&nbsp; <strong>E / Shift</strong> détonateur</span>
+    <span class="kb-hint"><strong>Flèches / ZQSD</strong> bouger &nbsp;·&nbsp; <strong>Espace</strong> bombe / frappe fantôme &nbsp;·&nbsp; <strong>E / Shift</strong> détonateur</span>
+    <span class="touch-hint"><strong>Joystick gauche</strong> bouger &nbsp;·&nbsp; <strong>💣</strong> poser / frappe fantôme</span>
     <span id="hubBgArenaLabel">Aperçu en direct</span>
   </div>
 </div>

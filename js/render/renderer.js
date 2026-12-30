@@ -1,15 +1,25 @@
 'use strict';
 
 // =========================================================================
-// MOTEUR DE RENDU MODERNE & ÉPURÉ — THÈMES DYNAMIQUES CARTE × MUTATEUR
+// MOTEUR DE RENDU HAUTE PERFORMANCE (CACHE TERRAIN OFFSCREEN + MOBILE 60FPS)
 // =========================================================================
 
 const Renderer = (() => {
   const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d', { alpha: false });
   const stageWrap = document.getElementById('stage-wrap');
 
-  // Palettes de base par carte (esthétique moderne, contraste net, profondeur douce)
+  // Cache offscreen du terrain (sol + blocs + ombres portées) : 1 seul drawImage par frame au lieu de 2500 appels !
+  const terrainCanvas = document.createElement('canvas');
+  const tctx = terrainCanvas.getContext('2d', { alpha: false });
+  let terrainKey = '';
+  let terrainSnap = null; // Uint8Array copie du dernier état dessiné sur terrainCanvas
+
+  // Cache offscreen de la vignette périphérique
+  const vigCanvas = document.createElement('canvas');
+  const vctx = vigCanvas.getContext('2d');
+  let vigKey = '';
+
   const MAP_THEMES = {
     classic: {
       bg: '#0b101b',
@@ -55,7 +65,6 @@ const Renderer = (() => {
     }
   };
 
-  // Surcharges visuelles par mutateur : l'arène reflète immédiatement la règle active !
   const MUTATOR_OVERRIDES = {
     ice_surface: {
       bg: '#061626',
@@ -97,26 +106,36 @@ const Renderer = (() => {
     const base = MAP_THEMES[mapKey] || MAP_THEMES.classic;
     const ov = mutator && mutator !== 'none' ? MUTATOR_OVERRIDES[mutator] : null;
     if (!ov) return base;
-    // Si on est déjà sur la carte Patinoire, on conserve son ambiance glace même avec un autre mutateur
     const keepIce = mapKey === 'ice';
-    return {
-      ...base,
-      ...ov,
-      ambient: ov.ambient || (keepIce ? 'ice' : base.ambient)
-    };
+    return { ...base, ...ov, ambient: ov.ambient || (keepIce ? 'ice' : base.ambient) };
   }
 
   let zoomMode = false;
+  let userZoomOverride = false;
   let tileSize = 28;
+  let currentDpr = 1;
   let camX = 0;
   let camY = 0;
   let introZoomStartMs = -1;
   let lastTrackedRound = -1;
   let lastTrackedPhase = '';
+  let lastMenuFrameMs = 0;
 
   let fogMemory = null;
   let fogKey = '';
   const FOG_VISION_RADIUS = 5.4;
+
+  function isMobileDevice() {
+    return document.body.classList.contains('touch-active') ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      window.innerWidth <= 820;
+  }
+
+  function isLandscapePhone() {
+    return document.body.classList.contains('touch-active') &&
+      window.innerWidth > window.innerHeight &&
+      window.innerHeight <= 540;
+  }
 
   function ensureFogMemory() {
     const key = `${engine.roundNumber}:${engine.cols}x${engine.rows}:${engine.config.seed}`;
@@ -134,7 +153,7 @@ const Renderer = (() => {
     const dy = (ty + 0.5) - oy;
     const dist = Math.hypot(dx, dy);
     if (dist > FOG_VISION_RADIUS) return false;
-    const steps = Math.max(2, Math.ceil(dist / 0.22));
+    const steps = Math.max(2, Math.ceil(dist / 0.25));
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const cx = Math.floor(ox + dx * t);
@@ -161,7 +180,7 @@ const Renderer = (() => {
     const maxY = Math.min(engine.rows - 1, Math.floor(oy) + rCeil);
 
     const itemMap = new Map();
-    for (const it of engine.items) itemMap.set(`${it.tx},${it.ty}`, it.type);
+    for (const it of engine.items) itemMap.set(it.ty * engine.cols + it.tx, it.type);
 
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
@@ -169,7 +188,7 @@ const Renderer = (() => {
           vis[y][x] = 1;
           fogMemory[y][x] = {
             cell: engine.grid[y][x],
-            item: itemMap.get(`${x},${y}`) || null
+            item: itemMap.get(y * engine.cols + x) || null
           };
         }
       }
@@ -177,57 +196,209 @@ const Renderer = (() => {
     return vis;
   }
 
-  function setZoomMode(enabled) { zoomMode = !!enabled; resizeCanvas(); }
+  function syncZoomButton() {
+    const btn = document.getElementById('btn-zoom');
+    if (!btn) return;
+    btn.textContent = zoomMode ? '🎯' : '🔍';
+    btn.title = zoomMode ? 'Vue : Caméra suivie' : 'Vue : Arène complète';
+    btn.classList.toggle('active', zoomMode);
+  }
+
+  function setZoomMode(enabled, manual = true) {
+    zoomMode = !!enabled;
+    if (manual) userZoomOverride = true;
+    syncZoomButton();
+    resizeCanvas();
+  }
   function isZoomMode() { return zoomMode; }
 
-  function getViewDims() {
-    if (zoomMode) return { viewCols: Math.min(engine.cols, 19), viewRows: Math.min(engine.rows, 15) };
-    return { viewCols: engine.cols, viewRows: engine.rows };
+  function getViewDims(availW, availH, isMenu = false) {
+    if (isMenu || !zoomMode) return { viewCols: engine.cols, viewRows: engine.rows };
+    const landscape = availW > availH;
+    if (isMobileDevice()) {
+      // Fenêtre caméra confortable sur téléphone : cases larges & lisibles (26–38 px)
+      const targetCols = landscape ? 17 : 13;
+      const targetRows = landscape ? 11 : 13;
+      return {
+        viewCols: Math.min(engine.cols, targetCols),
+        viewRows: Math.min(engine.rows, targetRows)
+      };
+    }
+    return { viewCols: Math.min(engine.cols, 19), viewRows: Math.min(engine.rows, 15) };
   }
 
   function resizeCanvas() {
     const rect = stageWrap.getBoundingClientRect();
     const isMenu = engine.phase === 'menu' || document.body.classList.contains('in-menu');
     const isTouch = document.body.classList.contains('touch-active');
-    const availW = Math.max(200, isMenu ? rect.width : (rect.width - 20));
-    const availH = Math.max(200, isMenu ? rect.height : (rect.height - (isTouch ? 18 : 66)));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const { viewCols, viewRows } = getViewDims();
+    const landPhone = isLandscapePhone();
+
+    const padX = isMenu ? 0 : (isTouch ? (landPhone ? 6 : 8) : 20);
+    const padY = isMenu ? 0 : (isTouch ? (landPhone ? 6 : 10) : 66);
+    const availW = Math.max(180, rect.width - padX);
+    const availH = Math.max(160, rect.height - padY);
+
+    // Auto-caméra intelligente sur téléphone : si la carte complète rend les cases trop petites (< 22px), on active la caméra suivie !
+    if (!isMenu && !userZoomOverride && isMobileDevice()) {
+      const fullTile = Math.floor(Math.min(availW / engine.cols, availH / engine.rows));
+      const shouldZoom = fullTile < 22;
+      if (shouldZoom !== zoomMode) {
+        zoomMode = shouldZoom;
+        syncZoomButton();
+      }
+    }
+
+    // DPR plafonné à 1.5 sur mobile (coupe 44% du fill-rate GPU tout en restant ultra-net sur OLED)
+    const rawDpr = window.devicePixelRatio || 1;
+    currentDpr = Math.min(rawDpr, isMobileDevice() ? 1.5 : 2);
+
+    const { viewCols, viewRows } = getViewDims(availW, availH, isMenu);
     tileSize = Math.max(10, Math.floor(Math.min(availW / viewCols, availH / viewRows)));
     const cssW = tileSize * viewCols;
     const cssH = tileSize * viewRows;
+
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
-    canvas.width = Math.floor(cssW * dpr);
-    canvas.height = Math.floor(cssH * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvas.width = Math.floor(cssW * currentDpr);
+    canvas.height = Math.floor(cssH * currentDpr);
+    ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+
+    // Invalide les caches offscreen sur redimensionnement
+    terrainKey = '';
+    vigKey = '';
+  }
+
+  // ----- CACHE TERRAIN OFFSCREEN (DESSINÉ UNE FOIS + MIS À JOUR PAR CASE MODIFIÉE) -----
+  function drawStaticTile(targetCtx, x, y, T, theme, isIce, isVolcano) {
+    const px = x * T;
+    const py = y * T;
+    const cell = engine.grid[y][x];
+    const checker = (x + y) % 2 === 0;
+    targetCtx.fillStyle = checker ? theme.floorA : theme.floorB;
+    targetCtx.fillRect(px, py, T, T);
+
+    if (cell === TILE_EMPTY) {
+      targetCtx.strokeStyle = theme.floorLine;
+      targetCtx.lineWidth = 1;
+      targetCtx.strokeRect(px + 0.5, py + 0.5, T - 1, T - 1);
+
+      if (isIce) {
+        const hash = (x * 19 + y * 37) % 11;
+        if (hash === 0 || hash === 4) {
+          targetCtx.strokeStyle = 'rgba(224, 242, 254, 0.16)';
+          targetCtx.lineWidth = Math.max(1.2, T * 0.055);
+          targetCtx.lineCap = 'round';
+          targetCtx.beginPath();
+          targetCtx.moveTo(px + T * 0.18, py + T * 0.72);
+          targetCtx.lineTo(px + T * 0.68, py + T * 0.22);
+          targetCtx.stroke();
+        }
+      }
+
+      if (y > 0 && engine.grid[y - 1][x] !== TILE_EMPTY) {
+        targetCtx.fillStyle = 'rgba(2, 6, 23, 0.22)';
+        targetCtx.fillRect(px, py, T, Math.max(2, T * 0.14));
+        targetCtx.fillStyle = 'rgba(2, 6, 23, 0.10)';
+        targetCtx.fillRect(px, py + Math.max(2, T * 0.14), T, Math.max(1.5, T * 0.10));
+      }
+    } else if (cell === TILE_HARD) {
+      drawHardBlock(targetCtx, px, py, T, theme, isIce, isVolcano);
+    } else if (cell === TILE_SOFT) {
+      drawSoftBlock(targetCtx, px, py, T, theme, isIce);
+    } else if (cell === TILE_PRESSURE) {
+      drawPressureBlock(targetCtx, px, py, T);
+    }
+  }
+
+  function syncTerrainCache(T, mapKey, mutKey, theme, isIce) {
+    const isVolcano = mapKey === 'random';
+    const key = `${engine.cols}x${engine.rows}:${T}:${currentDpr}:${mapKey}:${mutKey}`;
+    const total = engine.cols * engine.rows;
+
+    if (terrainKey !== key || !terrainSnap || terrainSnap.length !== total) {
+      terrainKey = key;
+      const cssW = engine.cols * T;
+      const cssH = engine.rows * T;
+      terrainCanvas.width = Math.max(1, Math.floor(cssW * currentDpr));
+      terrainCanvas.height = Math.max(1, Math.floor(cssH * currentDpr));
+      tctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+      terrainSnap = new Uint8Array(total);
+
+      for (let y = 0; y < engine.rows; y++) {
+        const off = y * engine.cols;
+        for (let x = 0; x < engine.cols; x++) {
+          terrainSnap[off + x] = engine.grid[y][x];
+          drawStaticTile(tctx, x, y, T, theme, isIce, isVolcano);
+        }
+      }
+      return;
+    }
+
+    // Mise à jour incrémentale : ne redessine QUE les cases qui viennent de changer (+ la case dessous pour l'ombre !)
+    for (let y = 0; y < engine.rows; y++) {
+      const off = y * engine.cols;
+      for (let x = 0; x < engine.cols; x++) {
+        const v = engine.grid[y][x];
+        if (terrainSnap[off + x] !== v) {
+          terrainSnap[off + x] = v;
+          drawStaticTile(tctx, x, y, T, theme, isIce, isVolcano);
+          if (y + 1 < engine.rows && engine.grid[y + 1][x] === TILE_EMPTY) {
+            drawStaticTile(tctx, x, y + 1, T, theme, isIce, isVolcano);
+          }
+        }
+      }
+    }
+  }
+
+  function ensureVignetteCache(w, h, isIce) {
+    const key = `${w}x${h}:${isIce ? 1 : 0}`;
+    if (vigKey === key) return;
+    vigKey = key;
+    vigCanvas.width = Math.max(1, w);
+    vigCanvas.height = Math.max(1, h);
+    vctx.clearRect(0, 0, w, h);
+    const vig = vctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.38, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, isIce ? 'rgba(4, 20, 38, 0.28)' : 'rgba(2, 6, 18, 0.30)');
+    vctx.fillStyle = vig;
+    vctx.fillRect(0, 0, w, h);
   }
 
   function renderGame(nowMs) {
+    // Dans le menu, limite le rendu d'arrière-plan à ~18 FPS pour préserver batterie & fluidité des menus sur téléphone
+    if (engine.phase === 'menu') {
+      if (nowMs - lastMenuFrameMs < 55) return;
+      lastMenuFrameMs = nowMs;
+    }
+
     const T = tileSize;
     const tSec = nowMs * 0.001;
-    const { viewCols, viewRows } = getViewDims();
+    const viewW = canvas.width / currentDpr;
+    const viewH = canvas.height / currentDpr;
+    const viewCols = Math.max(1, Math.round(viewW / T));
+    const viewRows = Math.max(1, Math.round(viewH / T));
     const mapKey = engine.effectiveMap || (engine.config.mapType !== 'random_pick' ? engine.config.mapType : 'classic');
     const mutKey = engine.roundMutator || 'none';
     const theme = resolveTheme(mapKey, mutKey);
     const isIce = mapKey === 'ice' || mutKey === 'ice_surface';
 
-    if (zoomMode) {
-      const lp = engine.players.find((p) => p.id === engine.localPlayerId);
+    const lp = engine.players.find((p) => p.id === engine.localPlayerId);
+
+    if (zoomMode && engine.phase !== 'menu') {
       const target = (lp && (lp.alive || lp.revenge)) ? lp : (engine.players.find((p) => p.alive) || null);
       const desiredX = Math.max(0, Math.min(engine.cols - viewCols, (target ? target.x : engine.cols / 2) - viewCols / 2));
       const desiredY = Math.max(0, Math.min(engine.rows - viewRows, (target ? target.y : engine.rows / 2) - viewRows / 2));
-      camX += (desiredX - camX) * 0.16;
-      camY += (desiredY - camY) * 0.16;
+      camX += (desiredX - camX) * 0.20;
+      camY += (desiredY - camY) * 0.20;
     } else {
       camX = 0; camY = 0;
     }
 
     ctx.save();
     ctx.fillStyle = theme.bg;
-    ctx.fillRect(0, 0, viewCols * T, viewRows * T);
+    ctx.fillRect(0, 0, viewW, viewH);
 
-    // Zoom de repérage au démarrage effectif de la manche
+    // Zoom de repérage au démarrage (uniquement si pas déjà en caméra suivie mobile)
     const startedPlaying = (
       engine.phase === 'playing' &&
       (lastTrackedPhase === 'intro' || lastTrackedPhase === 'countdown' || lastTrackedRound !== engine.roundNumber)
@@ -243,30 +414,27 @@ const Renderer = (() => {
     let showSpawnRing = false;
     if (introZoomStartMs >= 0 && engine.phase === 'playing') {
       const elapsed = (nowMs - introZoomStartMs) * 0.001;
-      if (elapsed < 1.65) {
+      if (elapsed < 1.55) {
         showSpawnRing = true;
-        if (elapsed <= 0.45) introZoom = 2.15;
-        else {
-          const p = (elapsed - 0.45) / 1.2;
-          introZoom = 2.15 + (1 - 2.15) * (1 - Math.pow(1 - p, 3));
+        if (!zoomMode) {
+          if (elapsed <= 0.42) introZoom = 2.05;
+          else {
+            const p = (elapsed - 0.42) / 1.13;
+            introZoom = 2.05 + (1 - 2.05) * (1 - Math.pow(1 - p, 3));
+          }
         }
       } else {
         introZoomStartMs = -1;
       }
     }
 
-    if (introZoom > 1.001) {
-      const lp = engine.players.find((p) => p.id === engine.localPlayerId);
-      if (lp) {
-        const viewW = viewCols * T;
-        const viewH = viewRows * T;
-        let tx = viewW / 2 - (lp.x - camX) * T * introZoom;
-        let ty = viewH / 2 - (lp.y - camY) * T * introZoom;
-        tx = Math.min(0, Math.max(viewW - viewW * introZoom, tx));
-        ty = Math.min(0, Math.max(viewH - viewH * introZoom, ty));
-        ctx.translate(tx, ty);
-        ctx.scale(introZoom, introZoom);
-      }
+    if (introZoom > 1.001 && lp) {
+      let tx = viewW / 2 - (lp.x - camX) * T * introZoom;
+      let ty = viewH / 2 - (lp.y - camY) * T * introZoom;
+      tx = Math.min(0, Math.max(viewW - viewW * introZoom, tx));
+      ty = Math.min(0, Math.max(viewH - viewH * introZoom, ty));
+      ctx.translate(tx, ty);
+      ctx.scale(introZoom, introZoom);
     }
 
     if (engine.shakeTimer > 0) {
@@ -279,7 +447,6 @@ const Renderer = (() => {
     const x1 = Math.min(engine.cols - 1, Math.ceil(camX + viewCols) + 1);
     const y1 = Math.min(engine.rows - 1, Math.ceil(camY + viewRows) + 1);
 
-    const lp = engine.players.find((p) => p.id === engine.localPlayerId);
     const isPlayingVis = engine.phase === 'playing' || engine.phase === 'round_over';
     const isBlinded = isPlayingVis && lp && lp.alive && engine.hasCurse(lp, 'blind');
     const isFogMap = engine.phase === 'playing' && mapKey === 'blackout' && (!lp || lp.alive);
@@ -327,90 +494,39 @@ const Renderer = (() => {
       return false;
     };
 
-    // 1. Sol moderne + marquages d'ambiance (patinoire, stade, etc.) + blocs
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const px = x * T;
-        const py = y * T;
-        const visNow = isFogTileVis(x, y);
-        const mem = (isFogMap && fogMemory && fogMemory[y]) ? fogMemory[y][x] : null;
-
-        if (isFogMap && !visNow && !mem) {
-          ctx.fillStyle = '#04060c';
-          ctx.fillRect(px, py, T, T);
-          continue;
-        }
-
-        const cell = visNow ? engine.grid[y][x] : mem.cell;
-        const checker = (x + y) % 2 === 0;
-        ctx.fillStyle = checker ? theme.floorA : theme.floorB;
-        ctx.fillRect(px, py, T, T);
-
-        // Micro-bordure de dalle subtile
-        if (cell === TILE_EMPTY) {
-          ctx.strokeStyle = theme.floorLine;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(px + 0.5, py + 0.5, T - 1, T - 1);
-
-          // Détails de surface Patinoire / Verglas : reflets glacés diagonaux + éclats de givre
-          if (isIce) {
-            const hash = (x * 19 + y * 37) % 11;
-            if (hash === 0 || hash === 4) {
-              ctx.strokeStyle = 'rgba(224, 242, 254, 0.16)';
-              ctx.lineWidth = Math.max(1.2, T * 0.055);
-              ctx.lineCap = 'round';
-              ctx.beginPath();
-              ctx.moveTo(px + T * 0.18, py + T * 0.72);
-              ctx.lineTo(px + T * 0.68, py + T * 0.22);
-              ctx.stroke();
-            }
-            if (hash === 2) {
-              const glint = 0.18 + 0.22 * Math.sin(tSec * 2.6 + x * 1.7 + y * 2.3);
-              ctx.fillStyle = `rgba(224, 242, 254, ${glint.toFixed(2)})`;
-              const sx = px + T * 0.5;
-              const sy = py + T * 0.5;
-              const sr = Math.max(1.5, T * 0.09);
-              ctx.beginPath();
-              ctx.moveTo(sx, sy - sr);
-              ctx.lineTo(sx + sr * 0.65, sy);
-              ctx.lineTo(sx, sy + sr);
-              ctx.lineTo(sx - sr * 0.65, sy);
-              ctx.closePath();
-              ctx.fill();
-            }
+    // 1. Sol & Blocs : 1 seul blit offscreen ultra-rapide (ou rendu fog en Brouillard de Guerre)
+    if (!isFogMap) {
+      syncTerrainCache(T, mapKey, mutKey, theme, isIce);
+      ctx.drawImage(terrainCanvas, 0, 0, engine.cols * T, engine.rows * T);
+      drawArenaAmbiance(T, tSec, theme, isIce);
+    } else {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const px = x * T;
+          const py = y * T;
+          const visNow = isFogTileVis(x, y);
+          const mem = (fogMemory && fogMemory[y]) ? fogMemory[y][x] : null;
+          if (!visNow && !mem) {
+            ctx.fillStyle = '#04060c';
+            ctx.fillRect(px, py, T, T);
+            continue;
           }
-        }
-
-        // Ombre portée douce sous les blocs du dessus
-        const upCell = y > 0
-          ? (isFogMap && !isFogTileVis(x, y - 1) ? (fogMemory[y - 1][x] ? fogMemory[y - 1][x].cell : TILE_EMPTY) : engine.grid[y - 1][x])
-          : TILE_EMPTY;
-        if (cell === TILE_EMPTY && y > 0 && upCell !== TILE_EMPTY) {
-          const shGrad = ctx.createLinearGradient(px, py, px, py + T * 0.26);
-          shGrad.addColorStop(0, 'rgba(2, 6, 23, 0.34)');
-          shGrad.addColorStop(1, 'rgba(2, 6, 23, 0)');
-          ctx.fillStyle = shGrad;
-          ctx.fillRect(px, py, T, T * 0.26);
-        }
-
-        if (cell === TILE_HARD) drawHardBlock(px, py, T, theme, isIce, mapKey === 'random');
-        else if (cell === TILE_SOFT) drawSoftBlock(px, py, T, theme, isIce);
-        else if (cell === TILE_PRESSURE) drawPressureBlock(px, py, T);
-
-        if (isFogMap && !visNow && mem) {
-          if (mem.item && cell === TILE_EMPTY) {
-            drawItem({ id: x * 31 + y, tx: x, ty: y, type: mem.item }, T, 0);
-          }
-          ctx.fillStyle = 'rgba(4, 7, 15, 0.66)';
+          const cell = visNow ? engine.grid[y][x] : mem.cell;
+          ctx.fillStyle = ((x + y) % 2 === 0) ? theme.floorA : theme.floorB;
           ctx.fillRect(px, py, T, T);
+          if (cell === TILE_HARD) drawHardBlock(ctx, px, py, T, theme, false, false);
+          else if (cell === TILE_SOFT) drawSoftBlock(ctx, px, py, T, theme, false);
+          else if (cell === TILE_PRESSURE) drawPressureBlock(ctx, px, py, T);
+          if (!visNow && mem) {
+            if (mem.item && cell === TILE_EMPTY) drawItem({ id: x * 31 + y, tx: x, ty: y, type: mem.item }, T, 0);
+            ctx.fillStyle = 'rgba(4, 7, 15, 0.66)';
+            ctx.fillRect(px, py, T, T);
+          }
         }
       }
     }
 
-    // 1a. Couche d'ambiance dynamique (reflet global patinoire, cercle stade, braises, paillettes dorées)
-    if (!isFogMap) drawArenaAmbiance(T, tSec, theme, isIce);
-
-    // 1b. Blocs en cours d'effondrement lors de la fermeture de la zone
+    // 1b. Blocs en cours d'effondrement
     if (engine.crumblingBlocks && engine.crumblingBlocks.length > 0) {
       for (const cb of engine.crumblingBlocks) {
         if (!cb.started) continue;
@@ -419,7 +535,7 @@ const Renderer = (() => {
       }
     }
 
-    // 2. Marques de brûlure & traînées de feu Napalm
+    // 2. Marques de brûlure & Napalm
     RenderEffects.drawScorches(ctx, T, isFogMap ? isFogTileVis : null);
     RenderEffects.drawFireTrails(ctx, T, tSec, isFogMap ? isFogTileVis : null);
 
@@ -431,12 +547,14 @@ const Renderer = (() => {
 
     // 5. Objets au sol
     for (const it of engine.items) {
+      if (it.tx < x0 || it.tx > x1 || it.ty < y0 || it.ty > y1) continue;
       if (isFogMap && !isFogTileVis(it.tx, it.ty)) continue;
       drawItem(it, T, tSec);
     }
 
     // 6. Bombes
     for (const b of engine.bombs) {
+      if (b.tx < x0 || b.tx > x1 || b.ty < y0 || b.ty > y1) continue;
       if (isObscuredBySmoke(b.x, b.y)) continue;
       drawBomb(b, T, tSec);
     }
@@ -483,18 +601,26 @@ const Renderer = (() => {
       ctx.strokeStyle = 'rgba(251, 113, 133, 0.72)';
       ctx.lineWidth = 1.4;
       ctx.strokeRect(px + 1.5, py + 1.5, T - 3, T - 3);
-      drawPressureBlock(px, py - (1 - prog) * T * 2.0, T);
+      drawPressureBlock(ctx, px, py - (1 - prog) * T * 2.0, T);
     }
 
     RenderEffects.drawParticlesAndText(ctx, T, isFogMap ? isFogPosVis : null);
     ctx.restore();
 
-    // Vignette d'arène très douce + teinte périphérique du mutateur actif
-    drawFrameOverlay(viewCols * T, viewRows * T, tSec, theme, isIce);
+    // Vignette offscreen en cache (0 allocation par frame !)
+    ensureVignetteCache(Math.round(viewW), Math.round(viewH), isIce);
+    ctx.drawImage(vigCanvas, 0, 0, viewW, viewH);
+
+    if (engine.hurryTriggered && engine.phase === 'playing') {
+      const a = 0.14 + 0.10 * Math.sin(tSec * 7);
+      ctx.strokeStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(2.5, 2.5, viewW - 5, viewH - 5);
+    }
 
     if (engine.flashAlpha > 0.01) {
       ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.12, engine.flashAlpha).toFixed(2)})`;
-      ctx.fillRect(0, 0, viewCols * T, viewRows * T);
+      ctx.fillRect(0, 0, viewW, viewH);
     }
   }
 
@@ -508,24 +634,25 @@ const Renderer = (() => {
 
     ctx.save();
     if (isIce) {
-      // Grande bande de reflet glacé diagonale sur toute la patinoire
-      const sheenShift = ((tSec * 0.06) % 1) * (innerW + innerH) - innerH;
-      ctx.beginPath();
-      ctx.rect(innerX, innerY, innerW, innerH);
-      ctx.clip();
-      const grad = ctx.createLinearGradient(innerX + sheenShift, innerY, innerX + sheenShift + T * 5, innerY + T * 5);
-      grad.addColorStop(0, 'rgba(186, 230, 253, 0)');
-      grad.addColorStop(0.5, 'rgba(224, 242, 254, 0.075)');
-      grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(innerX, innerY, innerW, innerH);
-
-      // Halo glacé frais sur le pourtour intérieur
+      // Halo glacé frais sur le pourtour + quelques éclats animés légers
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.24)';
       ctx.lineWidth = Math.max(2, T * 0.09);
       ctx.strokeRect(innerX + 1, innerY + 1, innerW - 2, innerH - 2);
+      for (let i = 0; i < 8; i++) {
+        const sx = innerX + ((i * 97.3) % innerW);
+        const sy = innerY + ((i * 63.1) % innerH);
+        const glint = 0.14 + 0.22 * Math.abs(Math.sin(tSec * 2.4 + i * 1.3));
+        ctx.fillStyle = `rgba(224, 242, 254, ${glint.toFixed(2)})`;
+        const sr = Math.max(1.8, T * 0.11);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sr);
+        ctx.lineTo(sx + sr * 0.6, sy);
+        ctx.lineTo(sx, sy + sr);
+        ctx.lineTo(sx - sr * 0.6, sy);
+        ctx.closePath();
+        ctx.fill();
+      }
     } else if (theme.ambient === 'stadium') {
-      // Lignes discrètes de stade au centre
       ctx.strokeStyle = 'rgba(148, 233, 215, 0.09)';
       ctx.lineWidth = Math.max(1.5, T * 0.06);
       ctx.beginPath();
@@ -536,57 +663,36 @@ const Renderer = (() => {
       ctx.lineTo(cx, innerY + innerH);
       ctx.stroke();
     } else if (theme.ambient === 'embers' || theme.ambient === 'volcano') {
-      // Braises flottantes très subtiles (Longue portée / Volcanique)
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 10; i++) {
         const px = innerX + ((i * 73.1 + tSec * (8 + (i % 3) * 4)) % innerW);
         const py = innerY + innerH - ((i * 51.7 + tSec * (11 + (i % 4) * 3)) % innerH);
-        const a = 0.22 + 0.2 * Math.sin(tSec * 4 + i);
+        const a = 0.2 + 0.18 * Math.sin(tSec * 4 + i);
         ctx.fillStyle = `rgba(251, 146, 60, ${a.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(px, py, Math.max(1.2, T * 0.045), 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (theme.ambient === 'gold') {
-      // Paillettes dorées subtiles (Pluie de bonus)
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 10; i++) {
         const px = innerX + ((i * 89.3 + Math.sin(tSec + i) * T * 0.4) % innerW);
         const py = innerY + ((i * 61.7 + tSec * 7) % innerH);
-        const a = 0.16 + 0.22 * Math.abs(Math.sin(tSec * 3 + i * 1.4));
+        const a = 0.16 + 0.2 * Math.abs(Math.sin(tSec * 3 + i * 1.4));
         ctx.fillStyle = `rgba(253, 224, 71, ${a.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(px, py, Math.max(1.3, T * 0.05), 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (theme.ambient === 'speed') {
-      // Halo dynamique vert menthe sur les bords (Turbos)
       ctx.strokeStyle = 'rgba(52, 211, 153, 0.20)';
       ctx.lineWidth = Math.max(2, T * 0.08);
       ctx.strokeRect(innerX + 1, innerY + 1, innerW - 2, innerH - 2);
     } else if (theme.ambient === 'danger') {
-      // Bordure pulsante rouge douce (Mèches courtes)
       const a = 0.14 + 0.12 * Math.sin(tSec * 6);
       ctx.strokeStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
       ctx.lineWidth = Math.max(2, T * 0.09);
       ctx.strokeRect(innerX + 1, innerY + 1, innerW - 2, innerH - 2);
     }
     ctx.restore();
-  }
-
-  function drawFrameOverlay(w, h, tSec, theme, isIce) {
-    // Très légère vignette aux coins pour un rendu moderne cinéma
-    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.38, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, isIce ? 'rgba(4, 20, 38, 0.28)' : 'rgba(2, 6, 18, 0.30)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, w, h);
-
-    // Pulsation discrète rouge sur les bords en Sudden Death
-    if (engine.hurryTriggered && engine.phase === 'playing') {
-      const a = 0.14 + 0.10 * Math.sin(tSec * 7);
-      ctx.strokeStyle = `rgba(244, 63, 94, ${a.toFixed(2)})`;
-      ctx.lineWidth = 6;
-      ctx.strokeRect(3, 3, w - 6, h - 6);
-    }
   }
 
   function drawSpawnIndicator(lp, T, tSec) {
@@ -608,85 +714,74 @@ const Renderer = (() => {
     ctx.fillText('TOI', lp.x * T, labelY);
   }
 
-  function drawHardBlock(px, py, T, theme, isIce = false, isVolcano = false) {
+  function drawHardBlock(c, px, py, T, theme, isIce = false, isVolcano = false) {
     const lip = Math.max(3, Math.floor(T * 0.18));
     const r = Math.max(2, T * 0.15);
 
-    // Base sombre (profondeur 2.5D)
-    ctx.fillStyle = theme.hardSide;
-    RenderEffects.roundRectPath(ctx, px + 0.5, py + 0.5, T - 1, T - 1, r);
-    ctx.fill();
+    c.fillStyle = theme.hardSide;
+    RenderEffects.roundRectPath(c, px + 0.5, py + 0.5, T - 1, T - 1, r);
+    c.fill();
 
-    // Face supérieure principale
-    ctx.fillStyle = theme.hardMid;
-    RenderEffects.roundRectPath(ctx, px + 1, py + 1, T - 2, T - lip, r);
-    ctx.fill();
+    c.fillStyle = theme.hardMid;
+    RenderEffects.roundRectPath(c, px + 1, py + 1, T - 2, T - lip, r);
+    c.fill();
 
-    // Biseau haut lumineux
-    ctx.fillStyle = theme.hardTop;
-    RenderEffects.roundRectPath(ctx, px + 2, py + 2, T - 4, Math.max(3, T * 0.36), Math.max(2, r * 0.7));
-    ctx.fill();
+    c.fillStyle = theme.hardTop;
+    RenderEffects.roundRectPath(c, px + 2, py + 2, T - 4, Math.max(3, T * 0.36), Math.max(2, r * 0.7));
+    c.fill();
 
-    // Liseré supérieur net
-    ctx.fillStyle = theme.hardRim;
-    ctx.fillRect(px + Math.max(3, T * 0.14), py + 2, T - Math.max(6, T * 0.28), Math.max(1, T * 0.05));
+    c.fillStyle = theme.hardRim;
+    c.fillRect(px + Math.max(3, T * 0.14), py + 2, T - Math.max(6, T * 0.28), Math.max(1, T * 0.05));
 
     if (isIce) {
-      // Reflet cristallin sur les piliers en Patinoire / Verglas
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
-      ctx.beginPath();
-      ctx.moveTo(px + T * 0.2, py + T * 0.2);
-      ctx.lineTo(px + T * 0.52, py + T * 0.2);
-      ctx.lineTo(px + T * 0.2, py + T * 0.52);
-      ctx.closePath();
-      ctx.fill();
+      c.fillStyle = 'rgba(224, 242, 254, 0.28)';
+      c.beginPath();
+      c.moveTo(px + T * 0.2, py + T * 0.2);
+      c.lineTo(px + T * 0.52, py + T * 0.2);
+      c.lineTo(px + T * 0.2, py + T * 0.52);
+      c.closePath();
+      c.fill();
     } else if (isVolcano) {
-      // Petite veine de lave subtile
-      ctx.fillStyle = 'rgba(251, 146, 60, 0.32)';
-      ctx.fillRect(px + T * 0.28, py + T * 0.44, T * 0.44, Math.max(1.2, T * 0.06));
+      c.fillStyle = 'rgba(251, 146, 60, 0.32)';
+      c.fillRect(px + T * 0.28, py + T * 0.44, T * 0.44, Math.max(1.2, T * 0.06));
     }
   }
 
-  function drawSoftBlock(px, py, T, theme, isIce = false) {
+  function drawSoftBlock(c, px, py, T, theme, isIce = false) {
     const pad = Math.max(1.2, T * 0.055);
     const w = T - pad * 2;
     const lip = Math.max(2.5, Math.floor(T * 0.16));
     const r = Math.max(2.5, T * 0.18);
 
-    // Base ombre
-    ctx.fillStyle = theme.softSide;
-    RenderEffects.roundRectPath(ctx, px + pad, py + pad, w, w, r);
-    ctx.fill();
+    c.fillStyle = theme.softSide;
+    RenderEffects.roundRectPath(c, px + pad, py + pad, w, w, r);
+    c.fill();
 
-    // Corps principal
-    ctx.fillStyle = theme.softMid;
-    RenderEffects.roundRectPath(ctx, px + pad, py + pad, w, w - lip * 0.85, r);
-    ctx.fill();
+    c.fillStyle = theme.softMid;
+    RenderEffects.roundRectPath(c, px + pad, py + pad, w, w - lip * 0.85, r);
+    c.fill();
 
-    // Reflet haut doux
-    ctx.fillStyle = theme.softTop;
-    RenderEffects.roundRectPath(ctx, px + pad + 1.5, py + pad + 1.5, w - 3, w * 0.34, Math.max(2, r * 0.65));
-    ctx.fill();
+    c.fillStyle = theme.softTop;
+    RenderEffects.roundRectPath(c, px + pad + 1.5, py + pad + 1.5, w - 3, w * 0.34, Math.max(2, r * 0.65));
+    c.fill();
 
     if (isIce) {
-      // Bloc de glace cristallin (diagonale brillante)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
-      ctx.lineWidth = Math.max(1.4, T * 0.065);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(px + T * 0.26, py + T * 0.58);
-      ctx.lineTo(px + T * 0.60, py + T * 0.24);
-      ctx.stroke();
+      c.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+      c.lineWidth = Math.max(1.4, T * 0.065);
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(px + T * 0.26, py + T * 0.58);
+      c.lineTo(px + T * 0.60, py + T * 0.24);
+      c.stroke();
     } else {
-      // Cadre interne discret de caisse destructible (plus propre que la grosse croix X)
-      ctx.strokeStyle = theme.softSlat;
-      ctx.lineWidth = Math.max(1, T * 0.05);
+      c.strokeStyle = theme.softSlat;
+      c.lineWidth = Math.max(1, T * 0.05);
       const inset = pad + T * 0.14;
       const iw = T - inset * 2;
       const ih = Math.max(2, w - lip * 0.85 - T * 0.28);
       if (iw > 3 && ih > 3) {
-        RenderEffects.roundRectPath(ctx, px + inset, py + pad + T * 0.14, iw, ih, Math.max(1.5, T * 0.08));
-        ctx.stroke();
+        RenderEffects.roundRectPath(c, px + inset, py + pad + T * 0.14, iw, ih, Math.max(1.5, T * 0.08));
+        c.stroke();
       }
     }
   }
@@ -704,8 +799,8 @@ const Renderer = (() => {
     ctx.translate(cx + shake, cy + p * T * 0.12);
     ctx.rotate(rot);
     ctx.scale(scale, scale);
-    if (cb.kind === TILE_HARD) drawHardBlock(-T * 0.5, -T * 0.5, T, theme, isIce, false);
-    else drawSoftBlock(-T * 0.5, -T * 0.5, T, theme, isIce);
+    if (cb.kind === TILE_HARD) drawHardBlock(ctx, -T * 0.5, -T * 0.5, T, theme, isIce, false);
+    else drawSoftBlock(ctx, -T * 0.5, -T * 0.5, T, theme, isIce);
 
     if (p < 0.55) {
       ctx.fillStyle = `rgba(254, 240, 138, ${((0.55 - p) * 0.95).toFixed(2)})`;
@@ -715,31 +810,30 @@ const Renderer = (() => {
     ctx.restore();
   }
 
-  function drawPressureBlock(px, py, T) {
+  function drawPressureBlock(c, px, py, T) {
     const r = Math.max(2, T * 0.14);
-    ctx.fillStyle = '#0f172a';
-    RenderEffects.roundRectPath(ctx, px + 0.5, py + 0.5, T - 1, T - 1, r);
-    ctx.fill();
-    ctx.fillStyle = '#263244';
-    RenderEffects.roundRectPath(ctx, px + 1.5, py + 1.5, T - 3, T - Math.max(3, T * 0.18), r);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    // Bandeau alerte ambre fin
-    ctx.fillStyle = '#f59e0b';
-    RenderEffects.roundRectPath(ctx, px + T * 0.24, py + T * 0.4, T * 0.52, Math.max(2, T * 0.12), T * 0.06);
-    ctx.fill();
+    c.fillStyle = '#0f172a';
+    RenderEffects.roundRectPath(c, px + 0.5, py + 0.5, T - 1, T - 1, r);
+    c.fill();
+    c.fillStyle = '#263244';
+    RenderEffects.roundRectPath(c, px + 1.5, py + 1.5, T - 3, T - Math.max(3, T * 0.18), r);
+    c.fill();
+    c.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    c.lineWidth = 1;
+    c.stroke();
+    c.fillStyle = '#f59e0b';
+    RenderEffects.roundRectPath(c, px + T * 0.24, py + T * 0.4, T * 0.52, Math.max(2, T * 0.12), T * 0.06);
+    c.fill();
   }
 
-  // Flammes fusionnées en faisceaux plasma-feu continus & lumineux
   function drawFlamesMerged(T, isVisTileFn = null) {
     if (engine.flames.length === 0) return;
     const prio = { orange: 1, napalm: 2, revenge: 3, nuke: 4 };
+    const cols = engine.cols;
     const merged = new Map();
     for (const f of engine.flames) {
       if (isVisTileFn && !isVisTileFn(f.tx, f.ty)) continue;
-      const key = `${f.tx},${f.ty}`;
+      const key = f.ty * cols + f.tx;
       const prev = merged.get(key);
       if (!prev || (prio[f.color] || 0) > (prio[prev.color] || 0) || (prev.color === f.color && f.timer > prev.timer)) {
         merged.set(key, f);
@@ -753,7 +847,6 @@ const Renderer = (() => {
       return { outer: '#ea580c', mid: '#fb923c', core: '#fef9c3' };
     };
 
-    // Passe 1 : couche externe connectée entre cases adjacentes
     for (const f of merged.values()) {
       const px = f.tx * T;
       const py = f.ty * T;
@@ -763,10 +856,11 @@ const Renderer = (() => {
       const alpha = isLethal ? 0.94 : Math.max(0.12, ratio * 1.4);
       const pal = paletteFor(f.color);
 
-      const hasL = merged.has(`${f.tx - 1},${f.ty}`);
-      const hasR = merged.has(`${f.tx + 1},${f.ty}`);
-      const hasU = merged.has(`${f.tx},${f.ty - 1}`);
-      const hasD = merged.has(`${f.tx},${f.ty + 1}`);
+      const baseK = f.ty * cols + f.tx;
+      const hasL = merged.has(baseK - 1);
+      const hasR = merged.has(baseK + 1);
+      const hasU = merged.has(baseK - cols);
+      const hasD = merged.has(baseK + cols);
 
       const inset = T * (1 - scale) * 0.44;
       const drawConnected = (pad, fillColor) => {
@@ -792,25 +886,20 @@ const Renderer = (() => {
     const def = ITEM_DEFS[it.type];
     if (!def) return;
     const cx = (it.tx + 0.5) * T;
-    const cy = (it.ty + 0.5) * T + Math.sin(tSec * 4.2 + it.id) * 1.6;
+    const cy = (it.ty + 0.5) * T + Math.sin(tSec * 4.2 + it.id) * 1.5;
     const r = T * 0.33;
 
-    // Halo doux au sol coloré selon le bonus
-    const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.55);
-    glow.addColorStop(0, `${def.color}44`);
-    glow.addColorStop(1, `${def.color}00`);
-    ctx.fillStyle = glow;
+    // Halo doux sans allocation de gradient
+    ctx.fillStyle = `${def.color}28`;
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 1.55, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r * 1.36, 0, Math.PI * 2);
     ctx.fill();
 
-    // Ombre au sol
     ctx.fillStyle = 'rgba(2, 6, 23, 0.34)';
     ctx.beginPath();
     ctx.ellipse(cx, (it.ty + 0.82) * T, r * 0.72, r * 0.24, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Jeton verre sombre moderne
     ctx.fillStyle = 'rgba(10, 15, 28, 0.92)';
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -818,13 +907,6 @@ const Renderer = (() => {
 
     ctx.strokeStyle = def.color;
     ctx.lineWidth = Math.max(1.6, T * 0.062);
-    ctx.stroke();
-
-    // Reflet interne haut
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.82, -Math.PI * 0.85, -Math.PI * 0.15);
     ctx.stroke();
 
     ctx.textAlign = 'center';
@@ -843,13 +925,11 @@ const Renderer = (() => {
     const r = T * 0.30 * pulse;
     const isNuke = b.range >= Math.min(engine.cols, engine.rows) - 2;
 
-    // Ombre douce
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.40)';
     ctx.beginPath();
     ctx.ellipse(cx, cy + T * 0.26, r * 0.92, r * 0.34, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Anneau de mèche épuré
     const ringR = r * 1.24;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
     ctx.lineWidth = Math.max(2, T * 0.068);
@@ -868,41 +948,31 @@ const Renderer = (() => {
     ctx.arc(cx, cy, ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (b.isRemote ? 1 : ratio));
     ctx.stroke();
 
-    // Sphère ombrée 3D moderne
-    const g = ctx.createRadialGradient(cx - r * 0.32, cy - r * 0.34, r * 0.1, cx, cy, r);
-    if (b.isRevenge) {
-      g.addColorStop(0, '#38bdf8');
-      g.addColorStop(1, '#082f49');
-    } else if (b.isNapalm) {
-      g.addColorStop(0, '#f97316');
-      g.addColorStop(1, '#450a0a');
-    } else if (isNuke) {
-      g.addColorStop(0, '#fef08a');
-      g.addColorStop(1, '#a16207');
-    } else {
-      g.addColorStop(0, '#334155');
-      g.addColorStop(1, '#090d16');
-    }
-    ctx.fillStyle = g;
+    // Corps sphérique léger (0 gradient allocation par bombe)
+    ctx.fillStyle = b.isRevenge ? '#0c4a6e' : (b.isNapalm ? '#7f1d1d' : (isNuke ? '#ca8a04' : '#111827'));
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.fillStyle = b.isRevenge ? '#0284c7' : (b.isNapalm ? '#dc2626' : (isNuke ? '#facc15' : '#263247'));
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.14, cy - r * 0.14, r * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.strokeStyle = b.isRevenge ? '#7dd3fc' : (b.isNapalm ? '#fb923c' : (b.isRemote ? '#bef264' : 'rgba(148,163,184,0.35)'));
     ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Reflet spéculaire net
     ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
     ctx.beginPath();
     ctx.ellipse(cx - r * 0.32, cy - r * 0.32, r * 0.24, r * 0.14, -0.6, 0, Math.PI * 2);
     ctx.fill();
 
-    // Étincelle / LED
-    const sparkColor = b.isRemote
+    ctx.fillStyle = b.isRemote
       ? ((Math.floor(tSec * 6) % 2 === 0) ? '#bef264' : '#4d7c0f')
       : (b.isRevenge ? '#e0f2fe' : '#fef08a');
-    ctx.fillStyle = sparkColor;
     ctx.beginPath();
     ctx.arc(cx, cy - r * 0.86, Math.max(2, r * 0.22), 0, Math.PI * 2);
     ctx.fill();
@@ -938,30 +1008,24 @@ const Renderer = (() => {
     ctx.restore();
   }
 
-  // Nouveau Bouclier moderne : orbe énergétique Fresnel (centre transparent !) + 2 arcs lumineux en orbite
+  // Bouclier moderne épuré : bordure Fresnel lumineuse (centre 100% net) + 2 arcs en orbite
   function drawModernShield(cx, cy, T, tSec) {
     const r = T * (0.45 + 0.015 * Math.sin(tSec * 5));
     ctx.save();
 
-    // Dégradé Fresnel : centre 100% transparent pour garder le perso ultra net, bord lumineux cyan-aqua
-    const fresnel = ctx.createRadialGradient(cx, cy, r * 0.55, cx, cy, r);
-    fresnel.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    fresnel.addColorStop(0.68, 'rgba(56, 189, 248, 0.06)');
-    fresnel.addColorStop(0.92, 'rgba(56, 189, 248, 0.32)');
-    fresnel.addColorStop(1, 'rgba(186, 230, 253, 0.52)');
-    ctx.fillStyle = fresnel;
+    // Halo rim sans gradient (double anneau fin concentrique -> 0 allocation, rendu net)
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+    ctx.lineWidth = Math.max(4, T * 0.14);
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(cx, cy, r - T * 0.05, 0, Math.PI * 2);
+    ctx.stroke();
 
-    // Contour extérieur fin et net
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
     ctx.lineWidth = Math.max(1.2, T * 0.042);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 2 arcs d'énergie opposés qui orbitent fluidement
     const spin = tSec * 2.6;
     ctx.strokeStyle = '#e0f2fe';
     ctx.lineWidth = Math.max(2, T * 0.068);
@@ -985,7 +1049,6 @@ const Renderer = (() => {
     const isInvuln = p.invulnTimer > 0;
     const walkBob = (p.moving ? Math.abs(Math.sin(p.animTime)) * (T * 0.075) : 0) + (isWinner ? Math.abs(Math.sin(tSec * 10)) * (T * 0.28) : 0);
 
-    // Traînée de vitesse subtile quand le joueur est rapide (Turbos / vitesse >= 4 / curse turbo)
     const fast = p.moving && (speedGlow || (p.speedLevel || 1) >= 4 || engine.hasCurse(p, 'turbo'));
     if (fast) {
       const fDir = DIRS[p.dir] || DIRS[1];
@@ -1003,7 +1066,6 @@ const Renderer = (() => {
       ctx.globalAlpha = (Math.floor(tSec * 14) % 2 === 0) ? 0.68 : 1.0;
     }
 
-    // Anneau au sol discret pour le joueur local
     if (isLocal) {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
       ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
@@ -1014,7 +1076,6 @@ const Renderer = (() => {
       ctx.stroke();
     }
 
-    // Aura malédiction
     if (p.curses && p.curses.length > 0) {
       ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
       ctx.lineWidth = p.curses.length > 1 ? 2.5 : 1.8;
@@ -1023,40 +1084,36 @@ const Renderer = (() => {
       ctx.stroke();
     }
 
-    // Ombre de contact douce
     ctx.fillStyle = 'rgba(2, 6, 23, 0.38)';
     ctx.beginPath();
     ctx.ellipse(cx, cy + T * 0.3, T * 0.27, T * 0.12, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Pieds
     const footSwing = p.moving ? Math.sin(p.animTime) * (T * 0.09) : 0;
     ctx.fillStyle = pal.gem;
     ctx.beginPath(); ctx.ellipse(cx - T * 0.13, cy + T * 0.24 + footSwing * 0.35, T * 0.11, T * 0.08, 0, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.ellipse(cx + T * 0.13, cy + T * 0.24 - footSwing * 0.35, T * 0.11, T * 0.08, 0, 0, Math.PI * 2); ctx.fill();
 
-    // Torse
     ctx.fillStyle = pal.shade;
     ctx.strokeStyle = '#090d16';
     ctx.lineWidth = Math.max(1.2, T * 0.038);
     ctx.beginPath(); ctx.ellipse(cx, cy + T * 0.06 - walkBob, T * 0.23, T * 0.18, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
-    // Tête casque avec dégradé lisse moderne
+    // Casque moderne avec reflet spéculaire (sans allocation de gradient par frame)
     const headY = cy - T * 0.17 - walkBob;
-    const headGrad = ctx.createRadialGradient(cx - T * 0.09, headY - T * 0.1, T * 0.04, cx, headY, T * 0.32);
-    headGrad.addColorStop(0, '#ffffff');
-    headGrad.addColorStop(0.24, pal.body);
-    headGrad.addColorStop(1, pal.shade);
-    ctx.fillStyle = headGrad;
+    ctx.fillStyle = pal.body;
     ctx.strokeStyle = isLocal ? 'rgba(248, 250, 252, 0.92)' : '#090d16';
     ctx.lineWidth = Math.max(1.3, T * 0.045);
     ctx.beginPath(); ctx.ellipse(cx, headY, T * 0.285, T * 0.255, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
-    // Antenne gemme lumineuse
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.26)';
+    ctx.beginPath();
+    ctx.ellipse(cx - T * 0.09, headY - T * 0.11, T * 0.11, T * 0.06, -0.45, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = pal.gem;
     ctx.beginPath(); ctx.arc(cx, headY - T * 0.275, Math.max(2, T * 0.08), 0, Math.PI * 2); ctx.fill();
 
-    // Visière & yeux
     const face = DIRS[p.dir] || DIRS[1];
     if (p.dir !== 0) {
       const vx = cx + face.dx * T * 0.07;
@@ -1069,12 +1126,10 @@ const Renderer = (() => {
       ctx.fillRect(vx + spread - 1, vy - T * 0.045, Math.max(2, T * 0.052), Math.max(3, T * 0.09));
     }
 
-    // Bouclier Fresnel moderne (propre & lisible)
     if (p.shield) {
       drawModernShield(cx, cy - T * 0.04 - walkBob, T, tSec);
     }
 
-    // Aura d'invincibilité dorée + arc de compte à rebours (conservée et raffinée)
     if (isInvuln) {
       const invY = cy - T * 0.04 - walkBob;
       const invR = T * (0.47 + 0.03 * Math.sin(tSec * 18));
@@ -1083,12 +1138,9 @@ const Renderer = (() => {
 
       ctx.save();
       ctx.globalAlpha = 1;
-      const invG = ctx.createRadialGradient(cx, invY, invR * 0.55, cx, invY, invR);
-      invG.addColorStop(0, 'rgba(250, 204, 21, 0)');
-      invG.addColorStop(0.85, 'rgba(250, 204, 21, 0.24)');
-      invG.addColorStop(1, 'rgba(255, 255, 255, 0.45)');
-      ctx.fillStyle = invG;
-      ctx.beginPath(); ctx.arc(cx, invY, invR, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.24)';
+      ctx.lineWidth = Math.max(4, T * 0.14);
+      ctx.beginPath(); ctx.arc(cx, invY, invR - T * 0.05, 0, Math.PI * 2); ctx.stroke();
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.lineWidth = Math.max(1.4, T * 0.045);
@@ -1103,7 +1155,6 @@ const Renderer = (() => {
       ctx.restore();
     }
 
-    // Chevron local discret
     if (isLocal) {
       const indY = headY - T * 0.54 + Math.sin(tSec * 6) * 1.8;
       ctx.fillStyle = '#38bdf8';
@@ -1117,7 +1168,6 @@ const Renderer = (() => {
 
     ctx.restore();
 
-    // Pseudo discret sous les pieds
     drawPlayerName(p, cx, cy + T * 0.38, T, isLocal, false);
 
     if (p.emote && p.emoteTimer > 0) {
@@ -1182,10 +1232,7 @@ const Renderer = (() => {
     }
 
     const r = T * 0.24;
-    const ghG = ctx.createRadialGradient(cx, floatY - r * 0.3, r * 0.1, cx, floatY, r * 1.2);
-    ghG.addColorStop(0, '#f0f9ff');
-    ghG.addColorStop(1, '#7dd3fc');
-    ctx.fillStyle = ghG;
+    ctx.fillStyle = isLocal ? '#e0f2fe' : '#bae6fd';
     ctx.strokeStyle = '#0284c7';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1235,5 +1282,6 @@ const Renderer = (() => {
   }
 
   window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
   return { canvas, resizeCanvas, renderGame, setZoomMode, isZoomMode };
 })();
