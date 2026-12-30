@@ -381,10 +381,10 @@ const Combat = (() => {
         killer.fire = Math.max(2, (eng.roundStartRange || 1) + 1);
         killer.speedLevel = Math.min(BM.MAX_SPEED, Math.max(2, (eng.roundStartSpeed || 1) + 1));
         eng.ensureStat(killer.id).revengeKills++;
-        // Ne pas polluer l'écran avec les résurrections des autres joueurs (garder le jeu simple & lisible)
+        // Bannière strictement locale (jamais diffusée aux autres joueurs !)
         if (killer.id === eng.localPlayerId) {
-          eng.spawnBurst(killer.x, killer.y, '#00d4ff', 14);
-          eng.showBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
+          eng.spawnBurst(killer.x, killer.y, '#00d4ff', 14, true);
+          eng.showLocalBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
         }
       }
     } else {

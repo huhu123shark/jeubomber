@@ -36,7 +36,12 @@ const HUD = (() => {
   let lastLocalState = 'alive'; // alive | ghost | dead
 
   function updateHUD(nowMs) {
-    if (engine.bannerTimer > 0) {
+    // Priorité à la bannière personnelle locale (Fantôme, Résurrection, Éliminé), sinon bannière globale de manche
+    if (engine.localBannerTimer > 0) {
+      elBanner.classList.add('visible');
+      elBannerMain.textContent = engine.localBannerText;
+      elBannerSub.textContent = engine.localBannerSub;
+    } else if (engine.bannerTimer > 0) {
       elBanner.classList.add('visible');
       elBannerMain.textContent = engine.bannerText;
       elBannerSub.textContent = engine.bannerSub;
@@ -149,7 +154,8 @@ const HUD = (() => {
       }
     }
 
-    const lp = engine.players.find((p) => p.id === engine.localPlayerId) || engine.players[0];
+    // Ne JAMAIS retomber sur engine.players[0] (l'hôte) en multijoueur !
+    const lp = engine.players.find((p) => p.id === engine.localPlayerId) || (!engine.networkMode ? engine.players[0] : null);
     if (lp) {
       if (elStBombs) elStBombs.textContent = lp.maxBombs;
       if (elStRange) elStRange.textContent = engine.getEffectiveRange(lp);
@@ -189,35 +195,35 @@ const HUD = (() => {
       }
       elMobStats.innerHTML = mobHtml;
 
-      // Transition claire Vivant ↔ Fantôme Vengeur ↔ Éliminé (marche aussi pour les invités en multi !)
-      const curState = engine.phase === 'playing'
-        ? (lp.alive ? 'alive' : (lp.revenge ? 'ghost' : 'dead'))
-        : 'alive';
-
-      if (curState !== lastLocalState) {
-        if (curState === 'ghost' && lastLocalState === 'alive') {
-          try { sfx.playGhostEnter(); } catch (e) {}
-          if (engine.networkMode) {
-            engine.showBanner('TU ES FANTÔME !', 'Plane librement · Espace = Frappe (1 kill = retour)', 2.4);
+      // Transition locale Vivant ↔ Fantôme Vengeur ↔ Éliminé (strictement locale, uniquement en phase playing)
+      if (engine.phase !== 'playing') {
+        lastLocalState = lp.alive ? 'alive' : (lp.revenge ? 'ghost' : 'dead');
+      } else {
+        const curState = lp.alive ? 'alive' : (lp.revenge ? 'ghost' : 'dead');
+        if (curState !== lastLocalState) {
+          if (curState === 'ghost' && lastLocalState === 'alive') {
+            try { sfx.playGhostEnter(); } catch (e) {}
+            engine.showLocalBanner('TU ES FANTÔME !', 'Plane librement · Frappe (1 kill = retour)', 2.2);
+          } else if (curState === 'alive' && lastLocalState === 'ghost') {
+            try { sfx.playShield(true); } catch (e) {}
+            engine.showLocalBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
+          } else if (curState === 'dead' && lastLocalState !== 'dead') {
+            engine.showLocalBanner('ÉLIMINÉ', 'Fin de la manche en cours…', 1.5);
           }
-        } else if (curState === 'alive' && lastLocalState === 'ghost') {
-          try { sfx.playShield(); } catch (e) {}
-          if (engine.networkMode) {
-            engine.showBanner('RESSUSCITÉ !', '+1 Bombe · +1 Portée · Bouclier', 1.6);
-          }
-        } else if (curState === 'dead' && lastLocalState !== 'dead') {
-          engine.showBanner('ÉLIMINÉ', 'Fin de la manche en cours…', 1.7);
+          lastLocalState = curState;
         }
-        lastLocalState = curState;
       }
+
+      const isLocalGhost = engine.phase === 'playing' && !lp.alive && !!lp.revenge;
+      const isLocalDead = engine.phase === 'playing' && !lp.alive && !lp.revenge;
 
       if (elCanvasShell) {
-        elCanvasShell.classList.toggle('ghost-active', curState === 'ghost');
-        elCanvasShell.classList.toggle('eliminated-active', curState === 'dead');
+        elCanvasShell.classList.toggle('ghost-active', isLocalGhost);
+        elCanvasShell.classList.toggle('eliminated-active', isLocalDead);
       }
       if (elGhostBar) {
-        elGhostBar.classList.toggle('hidden', curState !== 'ghost');
-        if (curState === 'ghost' && elGhostCd) {
+        elGhostBar.classList.toggle('hidden', !isLocalGhost);
+        if (isLocalGhost && elGhostCd) {
           const cd = lp.revengeCooldown || 0;
           if (cd > 0.05) {
             elGhostCd.textContent = `${cd.toFixed(1)}s`;
@@ -231,10 +237,9 @@ const HUD = (() => {
 
       // Bouton tactile principal : Bombe ou Frappe Fantôme !
       if (btnTouchAction && elTouchAIcon && elTouchASub) {
-        const isGhost = !lp.alive && !!lp.revenge;
-        btnTouchAction.classList.toggle('ghost-mode', isGhost);
-        elTouchAIcon.textContent = isGhost ? '👻' : '💣';
-        elTouchASub.textContent = isGhost
+        btnTouchAction.classList.toggle('ghost-mode', isLocalGhost);
+        elTouchAIcon.textContent = isLocalGhost ? '👻' : '💣';
+        elTouchASub.textContent = isLocalGhost
           ? (lp.revengeCooldown > 0.05 ? `${lp.revengeCooldown.toFixed(1)}s` : 'FRAPPE')
           : 'BOMBE';
       }

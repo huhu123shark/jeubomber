@@ -5,8 +5,10 @@
 // =========================================================================
 
 const Multi = (() => {
-  const GUEST_KEEPALIVE_MS = 80;
-  const SNAPSHOT_INTERVAL_TICKS = 3;
+  const GUEST_KEEPALIVE_MS = 450;
+  const GUEST_MIN_DIR_INTERVAL_MS = 33;
+  const HOST_BACKPRESSURE_BYTES = 6144;
+  const GUEST_BACKPRESSURE_BYTES = 4096;
   const MAX_SCORE = 100;
 
   let net = null;
@@ -48,6 +50,9 @@ const Multi = (() => {
   let lastSentPhase = '';
   let lastInputSig = '';
   let lastInputSentAt = 0;
+  let lastGuestBtnA = false;
+  let lastGuestBtnB = false;
+  let lobbyRenameTimer = null;
   let publicHeartbeatTimer = null;
 
   function sanitizeRoomConfig(raw) {
@@ -151,6 +156,8 @@ const Multi = (() => {
     lastSentPhase = '';
     lastInputSig = '';
     lastInputSentAt = 0;
+    lastGuestBtnA = false;
+    lastGuestBtnB = false;
   }
 
   function ensureNet() {
@@ -400,11 +407,15 @@ const Multi = (() => {
   function broadcastSnapshot(force = false) {
     if (!net || net.role !== 'host' || !net.connected) return;
     const phaseChanged = (engine.phase !== lastSentPhase);
-    if (!force && !phaseChanged && (engine.tick % SNAPSHOT_INTERVAL_TICKS !== 0)) return;
+    // Fréquence adaptative : 20 Hz <= 8 joueurs, 15 Hz au-delà (évite de saturer les mauvaises co)
+    const intervalTicks = roster.length > 8 ? 4 : 3;
+    if (!force && !phaseChanged && (engine.tick % intervalTicks !== 0)) return;
+    // Protection anti-bufferbloat : si la file d'envoi de l'hôte est congestionnée, on saute ce delta plutôt que d'empiler du lag !
+    if (!force && !phaseChanged && net.getBufferedAmount() > HOST_BACKPRESSURE_BYTES) return;
     lastSentPhase = engine.phase;
     const events = pendingEvents;
     pendingEvents = [];
-    net.broadcast(engine.encodeCompactSnapshot(events));
+    net.broadcast(engine.encodeCompactSnapshot(events, force || phaseChanged));
   }
 
   function onHostTick() {
@@ -414,13 +425,50 @@ const Multi = (() => {
 
   function onGuestTick(localInput) {
     if (phase !== 'playing' || !net || net.role === 'host' || !net.connected) return;
-    const sig = `${localInput.dx},${localInput.dy},${localInput.lastAxis},${localInput.btnA ? 1 : 0},${localInput.btnB ? 1 : 0}`;
+    // Inutile d'envoyer des inputs si on est éliminé définitivement
+    const lp = engine.players.find((p) => p.id === myId);
+    if (lp && !lp.alive && !lp.revenge) return;
+
+    // Quantification à 0.1 pour supprimer le spam de flottants 16 chiffres du joystick tactile
+    const qx = Math.abs(localInput.dx || 0) < 0.12 ? 0 : Math.round(localInput.dx * 10) / 10;
+    const qy = Math.abs(localInput.dy || 0) < 0.12 ? 0 : Math.round(localInput.dy * 10) / 10;
+    const btnA = !!localInput.btnA;
+    const btnB = !!localInput.btnB;
+    const pressedA = btnA && !lastGuestBtnA;
+    const pressedB = btnB && !lastGuestBtnB;
+    const dirChanged = `${qx},${qy},${btnA ? 1 : 0},${btnB ? 1 : 0}` !== lastInputSig;
+
     const now = performance.now();
-    if (sig !== lastInputSig || localInput.btnA || localInput.btnB || (now - lastInputSentAt >= GUEST_KEEPALIVE_MS)) {
-      lastInputSig = sig;
-      lastInputSentAt = now;
-      net.send({ type: 'in', dx: localInput.dx, dy: localInput.dy, la: localInput.lastAxis, a: localInput.btnA ? 1 : 0, b: localInput.btnB ? 1 : 0 });
+    const elapsed = now - lastInputSentAt;
+
+    // Appui bouton = envoi IMMÉDIAT (0 ms) ; mouvement continu = max ~30 Hz ; immobile = keepalive 450 ms
+    const wantSend =
+      pressedA ||
+      pressedB ||
+      (dirChanged && elapsed >= GUEST_MIN_DIR_INTERVAL_MS) ||
+      (elapsed >= GUEST_KEEPALIVE_MS && (qx !== 0 || qy !== 0 || btnA || btnB));
+
+    if (!wantSend) {
+      lastGuestBtnA = btnA;
+      lastGuestBtnB = btnB;
+      return;
     }
+
+    // Anti-bufferbloat invité : ne pas empiler de petits ajustements si le socket est congestionné
+    if (!pressedA && !pressedB && net.getBufferedAmount() > GUEST_BACKPRESSURE_BYTES) {
+      return;
+    }
+
+    lastGuestBtnA = btnA;
+    lastGuestBtnB = btnB;
+    lastInputSig = `${qx},${qy},${btnA ? 1 : 0},${btnB ? 1 : 0}`;
+    lastInputSentAt = now;
+
+    const pkt = { type: 'in', dx: qx, dy: qy };
+    if (localInput.lastAxis === 'y') pkt.la = 'y';
+    if (btnA) pkt.a = 1;
+    if (btnB) pkt.b = 1;
+    net.send(pkt);
   }
 
   function sendEmote(emoji) {
@@ -516,7 +564,9 @@ const Multi = (() => {
         if (phase !== 'finished' && phase !== 'lobby') return;
         const p = roster.find((x) => x.peerId === fromPeerId);
         if (!p || typeof m.name !== 'string') return;
-        p.name = sanitizeName(m.name, p.name);
+        const nextName = sanitizeName(m.name, p.name);
+        if (nextName === p.name) return;
+        p.name = nextName;
         if (phase === 'finished') {
           const ep = engine.players.find((x) => x.id === p.id);
           if (ep) ep.name = p.name;
@@ -696,17 +746,47 @@ const Multi = (() => {
     HUD.updateRematchUi(roster, myId, gone || roster.length < 2);
   }
 
-  function updateLocalName(rawName) {
+  function updateLocalName(rawName, immediate = false) {
+    const prev = playerName;
     setPlayerName(rawName);
+    const hubName = document.getElementById('globalPlayerName');
+    if (hubName && document.activeElement !== hubName) hubName.value = playerName;
+    const lobbyName = document.getElementById('activeLobbyName');
+    if (lobbyName && document.activeElement !== lobbyName) lobbyName.value = playerName;
+    const goName = document.getElementById('goName');
+    if (goName && document.activeElement !== goName) goName.value = playerName;
+
     const me = roster.find((p) => p.id === myId);
     if (me) me.name = playerName;
     const ep = engine.players.find((p) => p.id === myId);
     if (ep) ep.name = `${playerName} (Vous)`;
     if (!net || !net.connected) return;
-    if (phase === 'finished') {
-      HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
-      if (net.role === 'host') net.broadcast({ type: 'rematch_sync', players: publicRoster() });
-      else net.send({ type: 'rename', name: playerName });
+
+    const pushRename = () => {
+      if (!net || !net.connected) return;
+      if (phase === 'lobby') {
+        if (net.role === 'host') {
+          syncPublicDirectory('waiting');
+          net.broadcast({ type: 'roster', players: publicRoster(), config: roomConfig, roomCode: net.roomCode, roomMeta });
+          Menus.renderActiveLobby(roster, myId, true, roomConfig, getRoomMeta());
+        } else {
+          net.send({ type: 'rename', name: playerName });
+        }
+      } else if (phase === 'finished') {
+        HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+        if (net.role === 'host') net.broadcast({ type: 'rematch_sync', players: publicRoster() });
+        else net.send({ type: 'rename', name: playerName });
+      }
+    };
+
+    if (lobbyRenameTimer) { clearTimeout(lobbyRenameTimer); lobbyRenameTimer = null; }
+    if (immediate) {
+      if (playerName !== prev || phase === 'lobby' || phase === 'finished') pushRename();
+    } else {
+      // Met à jour la liste locale aussitôt en lobby et évite de spammer le serveur à chaque lettre tapée
+      if (phase === 'lobby') Menus.renderActiveLobby(roster, myId, net.role === 'host', roomConfig, getRoomMeta());
+      else if (phase === 'finished') HUD.renderMultiResultBoard(roster, myId, lastWinnerId);
+      lobbyRenameTimer = setTimeout(() => { lobbyRenameTimer = null; pushRename(); }, 260);
     }
   }
 

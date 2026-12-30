@@ -198,8 +198,8 @@ const PlayerPhysics = (() => {
     eng.emitEvent('ghost_enter', { playerId: p.id });
     if (p.id === eng.localPlayerId && !eng.networkMode) {
       sfx.playGhostEnter();
-      eng.addFloatingText(p.x, p.y - 0.45, 'FANTÔME !', '#00d4ff');
-      eng.showBanner('TU ES FANTÔME !', 'Plane librement · Espace = Frappe (1 kill = retour)', 2.4);
+      eng.addFloatingText(p.x, p.y - 0.45, 'FANTÔME !', '#00d4ff', true);
+      eng.showLocalBanner('TU ES FANTÔME !', 'Plane librement · Espace = Frappe (1 kill = retour)', 2.2);
     }
   }
 

@@ -365,11 +365,21 @@ export class GameRoom extends DurableObject {
     const maxBytes = att.role === 'host' ? MAX_HOST_MSG_BYTES : MAX_GUEST_MSG_BYTES;
     if (rawMessage.length > maxBytes) return;
 
-    let msg;
-    try { msg = JSON.parse(rawMessage); } catch (e) { return; }
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
-
     if (att.role === 'host') {
+      // Voie rapide zéro-copie pour les snapshots broadcastés : pas de JSON.parse ni JSON.stringify côté serveur !
+      if (rawMessage.startsWith('B:')) {
+        const rawPayload = rawMessage.slice(2);
+        if (!rawPayload) return;
+        for (const g of this.ctx.getWebSockets('guest')) {
+          try { g.send(rawPayload); } catch (e) {}
+        }
+        return;
+      }
+
+      let msg;
+      try { msg = JSON.parse(rawMessage); } catch (e) { return; }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+
       if (msg.type === '_ws_lock') {
         att.locked = !!msg.locked;
         ws.serializeAttachment(att);
@@ -403,13 +413,16 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    // Invité -> Hôte : validation légère + relais direct sans double sérialisation JSON
     const hostWs = this._getHostWs();
     if (!hostWs) {
       try { ws.close(1000, 'host-gone'); } catch (e) {}
       return;
     }
+    const trimmed = rawMessage.trim();
+    if (trimmed.length < 2 || trimmed[0] !== '{' || trimmed[trimmed.length - 1] !== '}') return;
     try {
-      hostWs.send(JSON.stringify({ type: '_ws_relay', from: att.peerId, payload: msg }));
+      hostWs.send(`{"type":"_ws_relay","from":"${att.peerId}","payload":${trimmed}}`);
     } catch (e) {}
   }
 

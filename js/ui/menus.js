@@ -426,7 +426,10 @@ const Menus = (() => {
 
   /* ----- SALON ACTIF ----- */
   function openActiveLobbyView(roster, myId, isHost, cfg, meta) {
-    showModal('active-lobby-modal');
+    const modal = document.getElementById('active-lobby-modal');
+    if (modal && modal.classList.contains('hidden')) {
+      showModal('active-lobby-modal');
+    }
     renderActiveLobby(roster, myId, isHost, cfg, meta);
   }
 
@@ -470,6 +473,11 @@ const Menus = (() => {
     buildMapTiles('activeMapBar', cfg.mapType, (key) => {
       Multi.updateHostConfig({ mapType: key });
     }, !isHost);
+
+    const lobbyNameEl = document.getElementById('activeLobbyName');
+    if (lobbyNameEl && document.activeElement !== lobbyNameEl) {
+      lobbyNameEl.value = Multi.getPlayerName();
+    }
 
     SharedRoom.renderLobbyPlayers({
       boxEl: document.getElementById('activeLobbyPlayers'),
@@ -689,7 +697,22 @@ const Menus = (() => {
     InputController.setEmoteHandler((em) => Multi.sendEmote(em));
 
     // Résultat & Revanche
-    document.getElementById('goName').addEventListener('input', (e) => Multi.updateLocalName(e.target.value));
+    const activeNameInput = document.getElementById('activeLobbyName');
+    if (activeNameInput) {
+      activeNameInput.value = Multi.getPlayerName();
+      activeNameInput.addEventListener('input', (e) => Multi.updateLocalName(e.target.value, false));
+      activeNameInput.addEventListener('change', (e) => Multi.updateLocalName(e.target.value, true));
+      activeNameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          Multi.updateLocalName(e.target.value, true);
+          activeNameInput.blur();
+        }
+      });
+    }
+
+    document.getElementById('goName').addEventListener('input', (e) => Multi.updateLocalName(e.target.value, false));
+    document.getElementById('goName').addEventListener('change', (e) => Multi.updateLocalName(e.target.value, true));
     document.getElementById('btn-rematch').addEventListener('click', () => {
       sfx.unlock();
       if (Multi.isActive()) Multi.rematch();

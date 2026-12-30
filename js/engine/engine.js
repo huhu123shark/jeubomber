@@ -98,6 +98,19 @@ class BombermanEngine {
     this.bannerText = '';
     this.bannerSub = '';
     this.bannerTimer = 0;
+    this.localBannerText = '';
+    this.localBannerSub = '';
+    this.localBannerTimer = 0;
+    this._snapSeq = 0;
+    this._lastSnapSeq = 0;
+    this._lastSnapAtMs = 0;
+    this._lastSentGrid = null;
+    this._lastSentItemsSig = '';
+    this._lastSentScoresSig = '';
+    this._lastSentBannerActive = false;
+    this._sentDeadIds = new Set();
+    this._hadNonEmpty = { bo: false, tb: false, ad: false, fl: false, ft: false, sz: false, fb: false, cb: false };
+    this._snapCounter = 0;
   }
 
   emitEvent(type, payload) {
@@ -110,6 +123,13 @@ class BombermanEngine {
     this.bannerText = main;
     this.bannerSub = sub;
     this.bannerTimer = duration;
+  }
+
+  // Bannière strictement locale (ex: passage Fantôme, Résurrection, Éliminé) — JAMAIS envoyée aux autres joueurs !
+  showLocalBanner(main, sub = '', duration = 2.0) {
+    this.localBannerText = main;
+    this.localBannerSub = sub;
+    this.localBannerTimer = duration;
   }
 
   ensureStat(playerId) {
@@ -278,6 +298,15 @@ class BombermanEngine {
     }
 
     this.bannerTimer = 0;
+    this.localBannerTimer = 0;
+    this._lastSnapSeq = 0;
+    this._lastSentGrid = null;
+    this._lastSentItemsSig = '';
+    this._lastSentScoresSig = '';
+    this._lastSentBannerActive = false;
+    this._sentDeadIds.clear();
+    this._hadNonEmpty = { bo: false, tb: false, ad: false, fl: false, ft: false, sz: false, fb: false, cb: false };
+    this._snapCounter = 0;
     this.emitEvent('round_start', {
       round: this.roundNumber, seed,
       map: this.effectiveMap, preset: this.effectivePreset, mutator: this.roundMutator,
@@ -454,6 +483,7 @@ class BombermanEngine {
     this.tick++;
 
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - FIXED_DT);
+    if (this.localBannerTimer > 0) this.localBannerTimer = Math.max(0, this.localBannerTimer - FIXED_DT);
     if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - FIXED_DT);
     if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - FIXED_DT * 2.6);
     this.updateKillFeed(FIXED_DT);
@@ -593,20 +623,42 @@ class BombermanEngine {
   stepGuestVisuals(dt) {
     this.tick++;
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+    if (this.localBannerTimer > 0) this.localBannerTimer = Math.max(0, this.localBannerTimer - dt);
     if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
     if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 2.6);
     if (this.hitstopTimer > 0) this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     if (this.phase === 'playing') this.timeRemaining = Math.max(0, this.timeRemaining - dt);
 
-    const lerp = 1 - Math.exp(-dt * 24);
+    // Extrapolation légère + lissage adaptatif : fluide même sur mauvaise connexion / 4G instable
+    const sinceSnap = this._lastSnapAtMs > 0 ? Math.min(0.14, (performance.now() - this._lastSnapAtMs) * 0.001) : 0;
+    const lerp = 1 - Math.exp(-dt * 18);
     for (const p of this.players) {
       if (p.emoteTimer > 0) {
         p.emoteTimer = Math.max(0, p.emoteTimer - dt);
         if (p.emoteTimer <= 0) p.emote = '';
       }
       if (!p.alive && !p.revenge) continue;
-      if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1.8) { p.x = p.targetX; p.y = p.targetY; }
-      else { p.x += (p.targetX - p.x) * lerp; p.y += (p.targetY - p.y) * lerp; }
+
+      let goalX = p.targetX;
+      let goalY = p.targetY;
+      if (p.moving && sinceSnap > 0 && (p.netVx || p.netVy)) {
+        const predX = p.targetX + (p.netVx || 0) * sinceSnap;
+        const predY = p.targetY + (p.netVy || 0) * sinceSnap;
+        if (p.revenge) {
+          goalX = Math.max(1.5, Math.min(this.cols - 1.5, predX));
+          goalY = Math.max(1.5, Math.min(this.rows - 1.5, predY));
+        } else {
+          const ptx = Math.floor(predX);
+          const pty = Math.floor(predY);
+          if (!this.isTileSolidForWalk(ptx, pty, p)) {
+            goalX = predX;
+            goalY = predY;
+          }
+        }
+      }
+
+      if (Math.hypot(goalX - p.x, goalY - p.y) > 2.1) { p.x = goalX; p.y = goalY; }
+      else { p.x += (goalX - p.x) * lerp; p.y += (goalY - p.y) * lerp; }
       if (p.moving) p.animTime += dt * (this.getPlayerSpeed(p) * 2.1);
       if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
       if (p.revenge && p.revengeCooldown > 0) p.revengeCooldown = Math.max(0, p.revengeCooldown - dt);
@@ -685,9 +737,8 @@ class BombermanEngine {
   }
 
   spawnBurst(x, y, color, count, fromRemote = false) {
-    if (!fromRemote && typeof this.onVisualEvent === 'function') {
-      this.onVisualEvent(['fx', +x.toFixed(2), +y.toFixed(2), color, count]);
-    }
+    // Les particules décoratives ne sont plus relayées sur le réseau (économise énormément de bande passante) :
+    // les invités les génèrent localement lors des destructions de blocs / explosions !
     const maxCount = Math.min(count, 14);
     for (let i = 0; i < maxCount; i++) {
       if (this.particles.length >= 120) this.particles.shift();
@@ -773,52 +824,251 @@ class BombermanEngine {
     return awards;
   }
 
-  encodeCompactSnapshot(events = []) {
-    let gridStr = '';
-    for (let y = 0; y < this.rows; y++) {
-      for (let x = 0; x < this.cols; x++) gridStr += String(this.grid[y][x]);
+  _encodeGridRLE() {
+    const total = this.rows * this.cols;
+    let out = '';
+    let i = 0;
+    while (i < total) {
+      const y = Math.floor(i / this.cols);
+      const x = i - y * this.cols;
+      const v = this.grid[y][x];
+      let run = 1;
+      while (i + run < total) {
+        const ny = Math.floor((i + run) / this.cols);
+        const nx = (i + run) - ny * this.cols;
+        if (this.grid[ny][nx] !== v) break;
+        run++;
+      }
+      if (run >= 3) out += `${v}(${run})`;
+      else if (run === 2) out += `${v}${v}`;
+      else out += `${v}`;
+      i += run;
     }
-    return {
-      type: 'st', t: this.tick, ph: this.phase, pt: +this.phaseTimer.toFixed(2),
-      rn: this.roundNumber, tr: +this.timeRemaining.toFixed(2), tl: this.roundTimeLimit || this.config.timeLimit || 105,
-      hu: this.hurryTriggered ? 1 : 0,
-      em: this.effectiveMap, mu: this.roundMutator, ep: this.effectivePreset,
-      sb: this.roundStartBombs, sr: this.roundStartRange, ss: this.roundStartSpeed,
-      sc: this.scores, rw: this.roundWinnerId,
-      bt: this.bannerTimer > 0 ? this.bannerText : '', bs: this.bannerTimer > 0 ? this.bannerSub : '',
-      bm: +this.bannerTimer.toFixed(2), sh: this.shakeTimer > 0 ? +this.shakeAmp.toFixed(1) : 0,
-      co: this.cols, ro: this.rows, g: gridStr,
-      it: this.items.map((it) => [it.id, it.tx, it.ty, it.type]),
-      pl: this.players.map((p) => [
-        p.id, p.slot, +p.x.toFixed(2), +p.y.toFixed(2), p.dir,
-        p.alive ? 1 : 0, +p.invulnTimer.toFixed(2), +p.stunTimer.toFixed(2),
-        p.moving ? 1 : 0, p.maxBombs, p.fire, p.disconnected ? 1 : 0,
-        p.speedLevel || 1, p.shield ? 1 : 0, p.remoteCharges || 0,
-        (p.curses || []).map((c) => `${c.type}:${c.timer.toFixed(1)}`).join(','),
-        p.napalmCharges || 0, p.revenge ? 1 : 0, +(p.revengeCooldown || 0).toFixed(2)
-      ]),
-      bo: this.bombs.map((b) => [
-        b.id, b.ownerId, b.tx, b.ty, +b.x.toFixed(2), +b.y.toFixed(2),
-        +b.fuse.toFixed(2), b.range, b.isRemote ? 1 : 0, b.isRevenge ? 1 : 0, b.isNapalm ? 1 : 0
-      ]),
-      tb: this.thrownBombs.map((tb) => [tb.id, tb.ownerId, +tb.sx.toFixed(2), +tb.sy.toFixed(2), tb.tx, tb.ty, +tb.progress.toFixed(2), tb.range || 1]),
-      ad: this.airdrops.map((ad) => [ad.id, ad.tx, ad.ty, +ad.progress.toFixed(2), ad.itemType]),
-      fl: this.flames.map((f) => [f.tx, f.ty, f.dirX, f.dirY, f.isCenter ? 1 : 0, f.color, +f.timer.toFixed(2), +f.maxTimer.toFixed(2)]),
-      ft: this.fireTrails.map((tr) => [tr.tx, tr.ty, +tr.timer.toFixed(2), +tr.maxTimer.toFixed(2)]),
-      sz: this.smokeZones.map((z) => [z.id, +z.x.toFixed(2), +z.y.toFixed(2), +z.radius.toFixed(2), +z.life.toFixed(2), +z.maxLife.toFixed(2)]),
-      fb: this.fallingBlocks.map((fb) => [fb.x, fb.y, +fb.progress.toFixed(2)]),
-      cb: this.crumblingBlocks.filter((cb) => cb.started).map((cb) => [cb.x, cb.y, cb.kind, +cb.progress.toFixed(2)]),
-      ev: events
+    return out;
+  }
+
+  _decodeGridRLE(rle) {
+    const total = this.rows * this.cols;
+    let idx = 0;
+    let pos = 0;
+    while (pos < rle.length && idx < total) {
+      const v = rle.charCodeAt(pos++) - 48;
+      if (v < 0 || v > 9) break;
+      let run = 1;
+      if (rle[pos] === '(') {
+        const close = rle.indexOf(')', pos + 1);
+        if (close === -1) break;
+        run = parseInt(rle.slice(pos + 1, close), 10) || 1;
+        pos = close + 1;
+      }
+      const end = Math.min(total, idx + run);
+      while (idx < end) {
+        const y = Math.floor(idx / this.cols);
+        const x = idx - y * this.cols;
+        this.grid[y][x] = v;
+        idx++;
+      }
+    }
+  }
+
+  encodeCompactSnapshot(events = [], forceFull = false) {
+    const ITEM_KEYS = Object.keys(ITEM_DEFS);
+    const FLAME_COLORS = ['orange', 'napalm', 'revenge', 'nuke'];
+
+    const totalCells = this.rows * this.cols;
+    const isFull = !!forceFull || !this._lastSentGrid || this._lastSentGrid.length !== totalCells || (this._snapCounter % 45 === 0);
+    this._snapCounter++;
+    const seq = ++this._snapSeq;
+
+    const snap = {
+      type: 'st',
+      q: seq,
+      t: this.tick,
+      ph: this.phase,
+      rn: this.roundNumber,
+      tr: Math.round(this.timeRemaining * 10) / 10
     };
+
+    if (this.phase !== 'playing') snap.pt = +this.phaseTimer.toFixed(2);
+    if (this.hurryTriggered) snap.hu = 1;
+    if (this.roundWinnerId !== null) snap.rw = this.roundWinnerId;
+    if (this.shakeTimer > 0) snap.sh = +this.shakeAmp.toFixed(1);
+
+    // Métadonnées statiques de manche : envoyées uniquement sur les keyframes !
+    if (isFull) {
+      snap.f = 1;
+      snap.tl = this.roundTimeLimit || this.config.timeLimit || 105;
+      snap.em = this.effectiveMap;
+      snap.mu = this.roundMutator;
+      snap.ep = this.effectivePreset;
+      snap.sb = this.roundStartBombs;
+      snap.sr = this.roundStartRange;
+      snap.ss = this.roundStartSpeed;
+      snap.co = this.cols;
+      snap.ro = this.rows;
+    }
+
+    // Scores : envoyés seulement s'ils ont changé ou sur keyframe
+    const scoresSig = this.scores.join(',');
+    if (isFull || scoresSig !== this._lastSentScoresSig) {
+      snap.sc = this.scores;
+      this._lastSentScoresSig = scoresSig;
+    }
+
+    // Bannière globale : envoyée uniquement si active ou tout juste expirée
+    if (this.bannerTimer > 0) {
+      snap.bt = this.bannerText;
+      if (this.bannerSub) snap.bs = this.bannerSub;
+      snap.bm = Math.round(this.bannerTimer * 10) / 10;
+      this._lastSentBannerActive = true;
+    } else if (this._lastSentBannerActive) {
+      snap.bm = 0;
+      this._lastSentBannerActive = false;
+    }
+
+    // Grille : RLE complet sur keyframe, sinon DELTA uniquement des cases modifiées (0 octet si inchangée !)
+    if (isFull) {
+      snap.gr = this._encodeGridRLE();
+      if (!this._lastSentGrid || this._lastSentGrid.length !== totalCells) {
+        this._lastSentGrid = new Uint8Array(totalCells);
+      }
+      for (let y = 0; y < this.rows; y++) {
+        const off = y * this.cols;
+        for (let x = 0; x < this.cols; x++) this._lastSentGrid[off + x] = this.grid[y][x];
+      }
+    } else {
+      const gd = [];
+      for (let y = 0; y < this.rows; y++) {
+        const off = y * this.cols;
+        for (let x = 0; x < this.cols; x++) {
+          const val = this.grid[y][x];
+          if (this._lastSentGrid[off + x] !== val) {
+            this._lastSentGrid[off + x] = val;
+            gd.push(off + x, val);
+          }
+        }
+      }
+      if (gd.length > 0) snap.gd = gd;
+    }
+
+    // Items : envoyés seulement si la liste a changé ou sur keyframe
+    const itemsSig = this.items.map((it) => it.id).join(',');
+    if (isFull || itemsSig !== this._lastSentItemsSig) {
+      snap.it = this.items.map((it) => [it.id, it.tx, it.ty, Math.max(0, ITEM_KEYS.indexOf(it.type))]);
+      this._lastSentItemsSig = itemsSig;
+    }
+
+    // Joueurs : bitmask compact + coordonnées quantifiées + omission des morts définitifs sur les deltas
+    const plOut = [];
+    for (const p of this.players) {
+      const isPermDead = !p.alive && !p.revenge;
+      if (!isFull && isPermDead && this._sentDeadIds.has(p.id)) continue;
+      if (isPermDead) this._sentDeadIds.add(p.id);
+      else this._sentDeadIds.delete(p.id);
+
+      const flags =
+        (p.alive ? 1 : 0) |
+        (p.moving ? 2 : 0) |
+        (p.shield ? 4 : 0) |
+        (p.revenge ? 8 : 0) |
+        (p.disconnected ? 16 : 0);
+
+      const row = [
+        p.id,
+        Math.round(p.x * 50),
+        Math.round(p.y * 50),
+        p.dir,
+        flags,
+        p.maxBombs,
+        p.fire,
+        p.speedLevel || 1
+      ];
+
+      const hasExtra =
+        p.invulnTimer > 0.02 ||
+        p.stunTimer > 0.02 ||
+        (p.remoteCharges || 0) > 0 ||
+        (p.napalmCharges || 0) > 0 ||
+        (p.revenge && (p.revengeCooldown || 0) > 0.02) ||
+        (p.curses && p.curses.length > 0);
+
+      if (hasExtra) {
+        row.push([
+          Math.round((p.invulnTimer || 0) * 20),
+          Math.round((p.stunTimer || 0) * 20),
+          p.remoteCharges || 0,
+          p.napalmCharges || 0,
+          p.revenge ? Math.round((p.revengeCooldown || 0) * 10) : 0,
+          (p.curses && p.curses.length > 0) ? p.curses.map((c) => `${c.type}:${c.timer.toFixed(1)}`).join(',') : ''
+        ]);
+      }
+      plOut.push(row);
+    }
+    if (plOut.length > 0) snap.pl = plOut;
+
+    // Entités dynamiques : omises si vides (0 octet), `0` envoyé une seule fois pour vider côté invité
+    const packList = (key, arr, mapper) => {
+      if (arr.length > 0) {
+        snap[key] = arr.map(mapper);
+        this._hadNonEmpty[key] = true;
+      } else if (this._hadNonEmpty[key] || isFull) {
+        if (this._hadNonEmpty[key]) snap[key] = 0;
+        this._hadNonEmpty[key] = false;
+      }
+    };
+
+    packList('bo', this.bombs, (b) => [
+      b.id, b.ownerId, b.tx, b.ty, Math.round(b.fuse * 20), b.range,
+      (b.isRemote ? 1 : 0) | (b.isRevenge ? 2 : 0) | (b.isNapalm ? 4 : 0)
+    ]);
+    packList('tb', this.thrownBombs, (tb) => [tb.id, tb.ownerId, tb.tx, tb.ty, Math.round(tb.progress * 100), tb.range || 1]);
+    packList('ad', this.airdrops, (ad) => [ad.id, ad.tx, ad.ty, Math.round(ad.progress * 100), Math.max(0, ITEM_KEYS.indexOf(ad.itemType))]);
+    packList('fl', this.flames, (f) => [f.tx, f.ty, Math.max(0, FLAME_COLORS.indexOf(f.color)), Math.round(f.timer * 100)]);
+    packList('ft', this.fireTrails, (tr) => [tr.tx, tr.ty, Math.round(tr.timer * 10)]);
+    packList('sz', this.smokeZones, (z) => [z.id, Math.round(z.x * 20), Math.round(z.y * 20), Math.round(z.radius * 20), Math.round(z.life * 10), Math.round(z.maxLife * 10)]);
+    packList('fb', this.fallingBlocks, (fb) => [fb.x, fb.y, Math.round(fb.progress * 100)]);
+    const activeCrumbles = this.crumblingBlocks.filter((cb) => cb.started);
+    packList('cb', activeCrumbles, (cb) => [cb.x, cb.y, cb.kind, Math.round(cb.progress * 100)]);
+
+    // Déduplication des SFX identiques dans le même snapshot (ex: 4 bombes qui explosent au même tick)
+    if (events.length > 0) {
+      const seenSfx = new Set();
+      const cleanEv = [];
+      for (const ev of events) {
+        if (!Array.isArray(ev)) continue;
+        if (ev[0] === 'sfx') {
+          const k = `${ev[1]}:${ev[2] ? 1 : 0}`;
+          if (seenSfx.has(k)) continue;
+          seenSfx.add(k);
+        }
+        cleanEv.push(ev);
+      }
+      if (cleanEv.length > 0) snap.ev = cleanEv;
+    }
+
+    return snap;
   }
 
   applyCompactSnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
+    // Ignorer tout paquet obsolète / arrivé dans le désordre
+    if (typeof snap.q === 'number') {
+      if (snap.q <= this._lastSnapSeq && !(snap.f && snap.rn !== this.roundNumber)) return;
+      this._lastSnapSeq = snap.q;
+    }
+
+    const nowMs = performance.now();
+    const snapDt = this._lastSnapAtMs > 0 ? Math.max(0.03, Math.min(0.25, (nowMs - this._lastSnapAtMs) * 0.001)) : 0.05;
+    this._lastSnapAtMs = nowMs;
+
+    const ITEM_KEYS = Object.keys(ITEM_DEFS);
+    const FLAME_COLORS = ['orange', 'napalm', 'revenge', 'nuke'];
+
     const prevRound = this.roundNumber;
     const prevPhase = this.phase;
     this.tick = snap.t | 0;
     this.phase = typeof snap.ph === 'string' ? snap.ph : this.phase;
-    this.phaseTimer = Number(snap.pt) || 0;
+    if (snap.pt !== undefined) this.phaseTimer = Number(snap.pt) || 0;
     this.roundNumber = snap.rn | 0 || 1;
     this.timeRemaining = Number(snap.tr) || 0;
     if (snap.tl) this.roundTimeLimit = Number(snap.tl);
@@ -829,11 +1079,17 @@ class BombermanEngine {
     if (snap.sb) this.roundStartBombs = snap.sb;
     if (snap.sr) this.roundStartRange = snap.sr;
     if (snap.ss) this.roundStartSpeed = snap.ss;
+    if (snap.co && snap.ro && (snap.co !== this.cols || snap.ro !== this.rows)) {
+      this.cols = snap.co;
+      this.rows = snap.ro;
+      this.grid = Array.from({ length: this.rows }, () => new Array(this.cols).fill(TILE_EMPTY));
+    }
     this.roundWinnerId = snap.rw !== undefined ? snap.rw : null;
     if (Array.isArray(snap.sc)) this.scores = snap.sc.slice();
 
-    // Si une nouvelle manche commence en mode intro côté invité, déclencher l'écran de présentation roulette !
+    // Nouvelle manche en intro côté invité -> déclencher la roulette !
     if (this.phase === 'intro' && (this.roundNumber !== prevRound || prevPhase !== 'intro')) {
+      this.localBannerTimer = 0;
       this.emitEvent('round_start', {
         round: this.roundNumber,
         map: this.effectiveMap,
@@ -852,73 +1108,217 @@ class BombermanEngine {
       });
     }
 
-    if (snap.bm > 0) {
-      this.bannerText = snap.bt || ''; this.bannerSub = snap.bs || ''; this.bannerTimer = Number(snap.bm) || 0;
-    } else if (this.phase !== 'countdown') this.bannerTimer = 0;
+    if (snap.bm !== undefined) {
+      if (snap.bm > 0) {
+        this.bannerText = snap.bt || '';
+        this.bannerSub = snap.bs || '';
+        this.bannerTimer = Number(snap.bm) || 0;
+      } else if (this.phase !== 'countdown') {
+        this.bannerTimer = 0;
+      }
+    }
 
     if (snap.sh > 0 && this.shakeTimer <= 0.02) { this.shakeTimer = 0.12; this.shakeAmp = Number(snap.sh) || 2; }
 
-    if (typeof snap.g === 'string' && snap.g.length === this.rows * this.cols) {
+    // Grille RLE (keyframe) ou Delta (cases modifiées uniquement) + particules locales sur destruction
+    if (typeof snap.gr === 'string') {
+      this._decodeGridRLE(snap.gr);
+    } else if (typeof snap.g === 'string' && snap.g.length === this.rows * this.cols) {
       for (let y = 0; y < this.rows; y++) {
         for (let x = 0; x < this.cols; x++) this.grid[y][x] = snap.g.charCodeAt(y * this.cols + x) - 48;
+      }
+    }
+    if (Array.isArray(snap.gd)) {
+      for (let i = 0; i + 1 < snap.gd.length; i += 2) {
+        const flat = snap.gd[i];
+        const val = snap.gd[i + 1];
+        const y = Math.floor(flat / this.cols);
+        const x = flat - y * this.cols;
+        if (this.grid[y] && x >= 0 && x < this.cols) {
+          const prev = this.grid[y][x];
+          this.grid[y][x] = val;
+          if (prev === TILE_SOFT && val === TILE_EMPTY) {
+            this.spawnBurst(x + 0.5, y + 0.5, '#b45309', 6, true);
+          }
+        }
+      }
+    }
+
+    // Sur keyframe (f=1) ou changement de manche, tout champ dynamique omis est garanti vide
+    if (snap.f || this.roundNumber !== prevRound) {
+      if (snap.bo === undefined) this.bombs = [];
+      if (snap.tb === undefined) this.thrownBombs = [];
+      if (snap.ad === undefined) this.airdrops = [];
+      if (snap.fl === undefined) this.flames = [];
+      if (snap.ft === undefined) this.fireTrails = [];
+      if (snap.sz === undefined) this.smokeZones = [];
+      if (snap.fb === undefined) this.fallingBlocks = [];
+      if (snap.cb === undefined) this.crumblingBlocks = [];
+      if (this.roundNumber !== prevRound) {
+        this.scorches = [];
+        this.particles = [];
+        this.confetti = [];
+        this.floatingTexts = [];
+        this.killFeed = [];
       }
     }
 
     if (Array.isArray(snap.it)) {
       const animById = new Map(this.items.map((it) => [it.id, it.anim]));
-      this.items = snap.it.map((arr) => ({ id: arr[0], tx: arr[1], ty: arr[2], type: arr[3], graceTimer: 0, anim: animById.get(arr[0]) || 0 }));
-    }
-    if (Array.isArray(snap.bo)) {
-      this.bombs = snap.bo.map((arr) => ({
-        id: arr[0], ownerId: arr[1], tx: arr[2], ty: arr[3], x: arr[4], y: arr[5],
-        fuse: arr[6], maxFuse: arr[8] ? 8.0 : 2.35, range: arr[7],
-        isRemote: !!arr[8], isRevenge: !!arr[9], isNapalm: !!arr[10],
-        passThroughPlayers: new Set()
+      this.items = snap.it.map((arr) => ({
+        id: arr[0], tx: arr[1], ty: arr[2],
+        type: typeof arr[3] === 'number' ? (ITEM_KEYS[arr[3]] || 'bomb_up') : arr[3],
+        graceTimer: 0, anim: animById.get(arr[0]) || 0
       }));
     }
-    if (Array.isArray(snap.tb)) {
+
+    if (snap.bo === 0) this.bombs = [];
+    else if (Array.isArray(snap.bo)) {
+      const baseFuse = this.roundMutator === 'quick_fuse' ? 1.65 : 2.35;
+      this.bombs = snap.bo.map((arr) => {
+        const bf = arr[6] | 0;
+        const isRemote = !!(bf & 1);
+        const isRevenge = !!(bf & 2);
+        const isNapalm = !!(bf & 4);
+        return {
+          id: arr[0], ownerId: arr[1], tx: arr[2], ty: arr[3],
+          x: arr[2] + 0.5, y: arr[3] + 0.5,
+          fuse: arr[4] / 20, maxFuse: isRemote ? 8.0 : baseFuse, range: arr[5],
+          isRemote, isRevenge, isNapalm,
+          passThroughPlayers: new Set()
+        };
+      });
+    }
+
+    if (snap.tb === 0) this.thrownBombs = [];
+    else if (Array.isArray(snap.tb)) {
       const dur = this.getGhostStats().dropDuration;
-      this.thrownBombs = snap.tb.map((arr) => ({ id: arr[0], ownerId: arr[1], sx: arr[2], sy: arr[3], tx: arr[4], ty: arr[5], progress: arr[6], range: arr[7] || 1, dropDuration: dur }));
+      this.thrownBombs = snap.tb.map((arr) => ({
+        id: arr[0], ownerId: arr[1], tx: arr[2], ty: arr[3],
+        progress: arr[4] / 100, range: arr[5] || 1, dropDuration: dur
+      }));
     }
-    if (Array.isArray(snap.ad)) {
-      this.airdrops = snap.ad.map((arr) => ({ id: arr[0], tx: arr[1], ty: arr[2], progress: arr[3], itemType: arr[4] }));
+
+    if (snap.ad === 0) this.airdrops = [];
+    else if (Array.isArray(snap.ad)) {
+      this.airdrops = snap.ad.map((arr) => ({
+        id: arr[0], tx: arr[1], ty: arr[2], progress: arr[3] / 100,
+        itemType: typeof arr[4] === 'number' ? (ITEM_KEYS[arr[4]] || 'bomb_up') : arr[4]
+      }));
     }
+
     if (Array.isArray(snap.pl)) {
+      const ghostMaxCd = this.getGhostStats().cooldown;
       for (const arr of snap.pl) {
         const p = this.players.find((pl) => pl.id === arr[0]);
         if (!p) continue;
-        p.slot = arr[1]; p.targetX = arr[2]; p.targetY = arr[3];
-        if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1.8) { p.x = p.targetX; p.y = p.targetY; }
-        p.dir = arr[4]; p.alive = !!arr[5]; p.invulnTimer = arr[6]; p.stunTimer = arr[7];
-        p.moving = !!arr[8]; p.maxBombs = arr[9]; p.fire = arr[10]; p.disconnected = !!arr[11];
-        p.speedLevel = arr[12] || 1; p.shield = !!arr[13]; p.remoteCharges = arr[14] || 0;
-        const rawCurses = typeof arr[15] === 'string' && arr[15] ? arr[15].split(',') : [];
-        p.curses = rawCurses.map((tok) => {
-          const [tp, tm] = tok.split(':');
-          return { type: tp, timer: parseFloat(tm) || 0 };
-        }).filter((c) => CURSE_DEFS[c.type] && c.timer > 0);
-        p.napalmCharges = arr[16] || 0; p.revenge = !!arr[17];
-        p.revengeCooldown = arr[18] || 0; p.revengeMaxCd = this.getGhostStats().cooldown;
+        const nx = arr[1] / 50;
+        const ny = arr[2] / 50;
+        const flags = arr[4] | 0;
+        const prevTx = p.targetX !== undefined ? p.targetX : nx;
+        const prevTy = p.targetY !== undefined ? p.targetY : ny;
+        const wasAlive = p.alive;
+        const newAlive = !!(flags & 1);
+        const newMoving = !!(flags & 2);
+
+        // Vitesse estimée pour extrapolation douce (bornée à la vitesse max)
+        if (newMoving && Math.hypot(nx - prevTx, ny - prevTy) < 1.8) {
+          const maxV = Math.max(7.5, this.getPlayerSpeed(p) * 1.15);
+          const vx = (nx - prevTx) / snapDt;
+          const vy = (ny - prevTy) / snapDt;
+          const mag = Math.hypot(vx, vy);
+          if (mag > maxV && mag > 0) {
+            p.netVx = (vx / mag) * maxV;
+            p.netVy = (vy / mag) * maxV;
+          } else {
+            p.netVx = vx;
+            p.netVy = vy;
+          }
+        } else {
+          p.netVx = 0;
+          p.netVy = 0;
+        }
+
+        p.targetX = nx;
+        p.targetY = ny;
+        if (Math.hypot(p.targetX - p.x, p.targetY - p.y) > 2.0) { p.x = p.targetX; p.y = p.targetY; }
+
+        p.dir = arr[3];
+        p.alive = newAlive;
+        p.moving = newMoving;
+        p.shield = !!(flags & 4);
+        p.revenge = !!(flags & 8);
+        p.disconnected = !!(flags & 16);
+        p.maxBombs = arr[5];
+        p.fire = arr[6];
+        p.speedLevel = arr[7] || 1;
+
+        if (wasAlive && !newAlive) {
+          this.spawnBurst(nx, ny, PLAYER_PALETTES[p.colorIndex % PLAYER_PALETTES.length].body, 12, true);
+        }
+
+        const extra = arr[8];
+        if (Array.isArray(extra)) {
+          p.invulnTimer = (extra[0] || 0) / 20;
+          p.stunTimer = (extra[1] || 0) / 20;
+          p.remoteCharges = extra[2] || 0;
+          p.napalmCharges = extra[3] || 0;
+          p.revengeCooldown = (extra[4] || 0) / 10;
+          const rawCurses = typeof extra[5] === 'string' && extra[5] ? extra[5].split(',') : [];
+          p.curses = rawCurses.map((tok) => {
+            const [tp, tm] = tok.split(':');
+            return { type: tp, timer: parseFloat(tm) || 0 };
+          }).filter((c) => CURSE_DEFS[c.type] && c.timer > 0);
+        } else {
+          p.invulnTimer = 0;
+          p.stunTimer = 0;
+          p.remoteCharges = 0;
+          p.napalmCharges = 0;
+          p.revengeCooldown = 0;
+          p.curses = [];
+        }
+        p.revengeMaxCd = ghostMaxCd;
       }
     }
-    if (Array.isArray(snap.fl)) {
+
+    if (snap.fl === 0) this.flames = [];
+    else if (Array.isArray(snap.fl)) {
+      const prevKeys = new Set(this.flames.map((f) => `${f.tx},${f.ty}`));
       this.flames = snap.fl.map((arr) => {
-        this.addScorch(arr[0], arr[1]);
-        return { tx: arr[0], ty: arr[1], dirX: arr[2], dirY: arr[3], isCenter: !!arr[4], color: arr[5], timer: arr[6], maxTimer: arr[7] };
+        const tx = arr[0];
+        const ty = arr[1];
+        const color = typeof arr[2] === 'number' ? (FLAME_COLORS[arr[2]] || 'orange') : arr[2];
+        const timer = arr[3] / 100;
+        this.addScorch(tx, ty);
+        if (!prevKeys.has(`${tx},${ty}`) && this.particles.length < 95) {
+          this.spawnBurst(tx + 0.5, ty + 0.5, color === 'nuke' ? '#a3e635' : (color === 'napalm' ? '#ff4d2e' : '#fb923c'), 3, true);
+        }
+        return { tx, ty, color, timer, maxTimer: 0.28 };
       });
     }
-    if (Array.isArray(snap.ft)) {
-      this.fireTrails = snap.ft.map((arr) => ({ tx: arr[0], ty: arr[1], timer: arr[2], maxTimer: arr[3] }));
+
+    if (snap.ft === 0) this.fireTrails = [];
+    else if (Array.isArray(snap.ft)) {
+      this.fireTrails = snap.ft.map((arr) => ({ tx: arr[0], ty: arr[1], timer: arr[2] / 10, maxTimer: 2.6 }));
     }
-    if (Array.isArray(snap.sz)) {
-      this.smokeZones = snap.sz.map((arr) => ({ id: arr[0], x: arr[1], y: arr[2], radius: arr[3], life: arr[4], maxLife: arr[5] }));
+
+    if (snap.sz === 0) this.smokeZones = [];
+    else if (Array.isArray(snap.sz)) {
+      this.smokeZones = snap.sz.map((arr) => ({
+        id: arr[0], x: arr[1] / 20, y: arr[2] / 20, radius: arr[3] / 20, life: arr[4] / 10, maxLife: arr[5] / 10
+      }));
     }
-    if (Array.isArray(snap.fb)) {
-      this.fallingBlocks = snap.fb.map((arr) => ({ x: arr[0], y: arr[1], progress: arr[2] }));
+
+    if (snap.fb === 0) this.fallingBlocks = [];
+    else if (Array.isArray(snap.fb)) {
+      this.fallingBlocks = snap.fb.map((arr) => ({ x: arr[0], y: arr[1], progress: arr[2] / 100 }));
     }
-    if (Array.isArray(snap.cb)) {
-      this.crumblingBlocks = snap.cb.map((arr) => ({ x: arr[0], y: arr[1], kind: arr[2], delay: 0, started: true, progress: arr[3] }));
+
+    if (snap.cb === 0) this.crumblingBlocks = [];
+    else if (Array.isArray(snap.cb)) {
+      this.crumblingBlocks = snap.cb.map((arr) => ({ x: arr[0], y: arr[1], kind: arr[2], delay: 0, started: true, progress: arr[3] / 100 }));
     }
+
     if (Array.isArray(snap.ev)) {
       for (const ev of snap.ev) {
         if (!Array.isArray(ev)) continue;

@@ -585,6 +585,7 @@ class DuelNetwork {
             const entry = this.conns.get(msg.from);
             if (!entry) return;
             const t = Date.now();
+            entry.lastPongAt = t;
             if (!this._consumeRateToken(entry, t)) return;
             if (!DuelNetwork._isValidPayload(msg.payload, DuelNetwork.MAX_HOST_PAYLOAD_BYTES)) return;
 
@@ -714,6 +715,7 @@ class DuelNetwork {
           const entry = this.conns.get(msg.from);
           if (!entry) return;
           const t = Date.now();
+          entry.lastPongAt = t;
           if (!this._consumeRateToken(entry, t)) return;
           if (!DuelNetwork._isValidPayload(msg.payload, DuelNetwork.MAX_HOST_PAYLOAD_BYTES)) return;
 
@@ -1009,12 +1011,12 @@ class DuelNetwork {
   }
 
   _handleGuestPayload(payload) {
+    this._lastPongAt = Date.now();
     if (payload.type === '_ping') {
       this.send({ type: '_pong' });
       return;
     }
     if (payload.type === '_pong') {
-      this._lastPongAt = Date.now();
       return;
     }
     if (payload.type === '_room_full') {
@@ -1231,6 +1233,7 @@ class DuelNetwork {
               const entry = this.conns.get(msg.from);
               if (!entry) return;
               const t = Date.now();
+              entry.lastPongAt = t;
               if (!this._consumeRateToken(entry, t)) return;
               if (!DuelNetwork._isValidPayload(msg.payload, DuelNetwork.MAX_HOST_PAYLOAD_BYTES)) return;
               if (msg.payload.type === '_ping') {
@@ -1780,6 +1783,12 @@ class DuelNetwork {
     }
   }
 
+  getBufferedAmount() {
+    if (this.transport === 'ws' && this.ws) return this.ws.bufferedAmount || 0;
+    if (this.transport === 'mqtt' && this.mqtt && this.mqtt.ws) return this.mqtt.ws.bufferedAmount || 0;
+    return 0;
+  }
+
   broadcast(payload, exceptPeerId = null) {
     if (this.transport === 'mqtt') {
       if (!this.mqtt || !this.mqtt.connected) return;
@@ -1790,7 +1799,12 @@ class DuelNetwork {
     if (this.transport === 'ws') {
       if (!this.ws || this.ws.readyState !== 1) return;
       try {
-        this.ws.send(JSON.stringify({ type: '_ws_broadcast', except: exceptPeerId, payload }));
+        if (!exceptPeerId) {
+          // Voie rapide zéro-copie côté Worker Cloudflare (préfixe 'B:')
+          this.ws.send('B:' + JSON.stringify(payload));
+        } else {
+          this.ws.send(JSON.stringify({ type: '_ws_broadcast', except: exceptPeerId, payload }));
+        }
       } catch (e) {}
       return;
     }
